@@ -1,0 +1,88 @@
+=== DynamicGPU Phase 1 Diagnostic Report ===
+Generated: 2026-12-16T15:17:59.925320799-05:00
+Phase: 1 — Hardware Discovery (read_only=true)
+
+--- Host ---
+OS: Arch Linux
+Kernel: 7.3.4-arch1-2
+Cmdline: BOOT_IMAGE=/vmlinuz-linux root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw loglevel=3 quiet
+IOMMU enabled: true
+  • IOMMU groups present under /sys/kernel/iommu_groups
+  • IOMMU groups exist without intel_iommu=/amd_iommu= on cmdline (platform may force-enable IOMMU)
+  • No vfio-related cmdline parameters detected
+Session: wayland  Wayland: wayland-1  KWIN_DRM_DEVICES: unset
+
+--- GPU Targets ---
+0000:02:00.0  [10de:2d59]  driver=nvidia  owner=HostNvidia
+  subsystem: 17aa:8015
+  IOMMU group: 12  members: 0000:02:00.0, 0000:02:00.1
+  reset methods: flr, bus
+  audio: 0000:02:00.1 (driver=snd_hda_intel)
+  DRM card: card0  bridge: 0000:00:06.0
+
+--- Display PCI Devices ---
+0000:00:02.0  8086:7d67  class=Some(030000)  driver=i915  iommu=Some(0)  reset=["flr"]  power=Some("D0")
+  link: Unknown x0 (max Unknown x255)
+0000:02:00.0  10de:2d59  class=Some(030000)  driver=nvidia  iommu=Some(12)  reset=["flr", "bus"]  power=Some("D0")
+  link: 2.5 GT/s PCIe x8 (max 32.0 GT/s PCIe x16)
+0000:02:00.1  10de:22eb  class=Some(040300)  driver=snd_hda_intel  iommu=Some(12)  reset=[]  power=Some("D3hot")
+  link: 2.5 GT/s PCIe x8 (max 32.0 GT/s PCIe x16)
+
+--- DRM Cards ---
+card0  pci=0000:02:00.0  driver=nvidia  render=/dev/dri/renderD129
+  card0-DP-3  status=disconnected  enabled=disabled  modes=0
+  card0-HDMI-A-1  status=disconnected  enabled=disabled  modes=0
+  card0-eDP-2  status=disconnected  enabled=disabled  modes=0
+card1  pci=0000:00:02.0  driver=i915  render=/dev/dri/renderD128
+  card1-DP-1  status=disconnected  enabled=disabled  modes=0
+  card1-DP-2  status=disconnected  enabled=disabled  modes=0
+  card1-eDP-1  status=connected  enabled=enabled  modes=2
+
+--- NVIDIA Driver ---
+module_loaded=true  version=620.70.06
+proc: NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.70.06  Release Build  (root@)  
+GCC version:  gcc version 16.2.1 20260810 (GCC)
+open_kernel_module=Some(true)  NVreg_EnableGpuFirmware=Some("18")  rm_firmware_active=Some("(null)")
+device nodes: /dev/nvidia0, /dev/nvidiactl, /dev/nvidia-modeset, /dev/nvidia-uvm, /dev/nvidia-uvm-tools
+loaded modules: nvidia, nvidia_drm, nvidia_modeset, nvidia_uvm, nvidia_wmi_ec_backlight
+  GPU 0000:02:00.0  model=NVIDIA GeForce RTX 5060 Laptop GPU  vbios=98.06.2a.40.bc  firmware=620.70.06
+
+--- VFIO ---
+vfio-pci driver available: false
+
+--- IOMMU Groups (GPU-related) ---
+group 12: 0000:02:00.0, 0000:02:00.1
+(total IOMMU groups on system: 25)
+
+--- Warnings ---
+! vfio-pci driver is not loaded/available under /sys/bus/pci/drivers
+! NVIDIA PCIe link is currently 2.5 GT/s PCIe (Gen1) — may indicate power-saving link state, not full runtime bandwidth
+! NVIDIA audio function 0000:02:00.1 has no sysfs reset node — group reset strategy must account for this in Phase 2
+! Internal panel (eDP) is connected on Intel DRM only; NVIDIA also exposes an eDP connector but it is not connected — display routing/MUX behavior needs confirmation
+! Wayland session active without KWIN_DRM_DEVICES — KWin is using default DRM device selection (not an error; relevant for Phase 4)
+
+--- Unknowns / Not Yet Verified ---
+1. Blackwell GSP / WPR2 retention after reset
+   detail: Phase 1 only reads reset_method capability; no FLR/bus reset was executed. GSP firmware state after guest ownership is unverified on this RTX 5060 Laptop.
+   why: Failed GSP re-init after VFIO handback is a known failure mode on Blackwell (see open-gpu-kernel-modules#1442).
+   next: Phase 2 reset diagnostics: FLR, bus reset, repeated cycles, then NVIDIA re-bind and GSP readiness checks — without starting a Windows VM.
+2. Whether FLR actually recovers this laptop GPU
+   detail: sysfs advertises methods ["flr", "bus"] on the NVIDIA VGA function; advertising ≠ working.
+   why: Automated handoff depends on a reliable reset path.
+   next: Phase 2: execute controlled reset tests with validation after each method.
+3. Advanced Optimus / MUX / internal panel ownership
+   detail: Both Intel and NVIDIA DRM expose eDP connectors; only Intel eDP reports connected/enabled in this snapshot. Whether the panel can be driven by NVIDIA (MUX switch) is unknown.
+   why: Affects whether NVIDIA can be a full desktop rendering GPU including the built-in display, vs external-only outputs.
+   next: Inspect Lenovo ACPI/WMI (ideapad/gamezone), firmware GPU mode settings, and connector routing under each MUX mode — still read-only where possible.
+4. KWin primary DRM device hot-switch
+   detail: Session is Some("wayland"); KWIN_DRM_DEVICES=None. Whether KWin can change primary render GPU without restarting the session is not verified.
+   why: Required for unrestricted NVIDIA desktop use plus detach without logout.
+   next: Phase 4: investigate KWin DRM device management against this dual-GPU setup.
+5. VFIO stack readiness
+   detail: vfio-pci is not present as a loaded PCI driver.
+   why: Phase 3+ binding requires vfio-pci (and typically vfio, vfio_iommu_type1).
+   next: Install/load vfio modules when entering Phase 3; do not bind devices yet in Phase 1.
+6. External display physical routing
+   detail: NVIDIA connectors: ["card0-DP-3", "card0-HDMI-A-1", "card0-eDP-2"]; Intel connectors: ["card1-DP-1", "card1-DP-2", "card1-eDP-1"]. No external displays were connected during this capture.
+   why: Confirms which GPU owns HDMI/DP ports for host vs guest display use.
+   next: Connect an external display and re-run `dynamicgpu inspect` / diagnostics.

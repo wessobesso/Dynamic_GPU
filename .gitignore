@@ -1,0 +1,13 @@
+/target/
+/reports/*.json
+/reports/*.md
+/reports/phase2/*.json
+/reports/phase2/*.txt
+!/reports/.gitkeep
+!/reports/phase2/.gitkeep
+**/*.rs.bk
+.idea/
+.vscode/
+*.swp
+*~
+.cargo-cache/

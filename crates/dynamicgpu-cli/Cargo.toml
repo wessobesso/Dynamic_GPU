@@ -1,0 +1,17 @@
+[package]
+name = "dynamicgpu-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DynamicGPU command-line interface"
+default-run = "dynamicgpu"
+
+[[bin]]
+name = "dynamicgpu"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dynamicgpu-core.workspace = true
+serde_json.workspace = true
