@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+# Template: replace @GPU_BDF@, @AUDIO_BDF@, and @IGPU_BDF@ before installing.
+# See docs/TEMPLATES.md.
+
+udevadm settle --timeout=30
+
+gpu_driver=$(basename "$(readlink -f /sys/bus/pci/devices/@GPU_BDF@/driver)")
+audio_driver=$(basename "$(readlink -f /sys/bus/pci/devices/@AUDIO_BDF@/driver)")
+intel_driver=$(basename "$(readlink -f /sys/bus/pci/devices/@IGPU_BDF@/driver)")
+
+echo "dynamicgpu-vfio-verify: gpu=${gpu_driver} audio=${audio_driver} intel=${intel_driver}"
+
+test "$gpu_driver" = vfio-pci
+test "$audio_driver" = vfio-pci
+test "$intel_driver" = i915
+
+gpu_group=$(basename "$(readlink -f /sys/bus/pci/devices/@GPU_BDF@/iommu_group)")
+audio_group=$(basename "$(readlink -f /sys/bus/pci/devices/@AUDIO_BDF@/iommu_group)")
+test "$gpu_group" = "$audio_group"
+
+group_count=$(ls /sys/kernel/iommu_groups/"${gpu_group}"/devices | wc -l)
+test "$group_count" -eq 2
+test -e /sys/kernel/iommu_groups/"${gpu_group}"/devices/@GPU_BDF@
+test -e /sys/kernel/iommu_groups/"${gpu_group}"/devices/@AUDIO_BDF@
+
+echo "dynamicgpu-vfio-verify: both NVIDIA functions are bound to vfio-pci"

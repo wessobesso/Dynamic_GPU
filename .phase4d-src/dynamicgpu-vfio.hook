@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+
+build() {
+    local src='/etc/dynamicgpu/modprobe.d/dynamicgpu-vfio.conf'
+    local initrd_src='/etc/dynamicgpu/initrd'
+
+    if [[ ! -r "$src" ]]; then
+        error 'DynamicGPU VFIO id file is missing: %s' "$src"
+        return 1
+    fi
+
+    add_file "$src" '/etc/modprobe.d/dynamicgpu-vfio.conf' 644
+    add_module vfio_pci
+    add_module vfio
+    add_module vfio_iommu_type1
+
+    add_binary "${initrd_src}/dynamicgpu-vfio-ids" /usr/bin/dynamicgpu-vfio-ids 755
+    add_binary "${initrd_src}/dynamicgpu-vfio-verify" /usr/bin/dynamicgpu-vfio-verify 755
+
+    add_file "${initrd_src}/dynamicgpu-vfio-ids.service" \
+        /etc/systemd/system/dynamicgpu-vfio-ids.service 644
+    add_file "${initrd_src}/dynamicgpu-vfio-verify.service" \
+        /etc/systemd/system/dynamicgpu-vfio-verify.service 644
+
+    add_file "${initrd_src}/systemd-modules-load.service.d/dynamicgpu-vfio-order.conf" \
+        /etc/systemd/system/systemd-modules-load.service.d/dynamicgpu-vfio-order.conf 644
+    add_file "${initrd_src}/systemd-udevd.service.d/dynamicgpu-vfio-order.conf" \
+        /etc/systemd/system/systemd-udevd.service.d/dynamicgpu-vfio-order.conf 644
+    add_file "${initrd_src}/systemd-udev-trigger.service.d/dynamicgpu-vfio-order.conf" \
+        /etc/systemd/system/systemd-udev-trigger.service.d/dynamicgpu-vfio-order.conf 644
+    add_file "${initrd_src}/initrd.target.d/dynamicgpu-vfio-verify.conf" \
+        /etc/systemd/system/initrd.target.d/dynamicgpu-vfio-verify.conf 644
+}
+
+help() {
+    cat <<HELPEOF
+Install DynamicGPU VFIO IDs and systemd initrd ordering into this image only.
+HELPEOF
+}

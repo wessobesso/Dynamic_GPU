@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+# Template: replace @GPU_PCI_ID@, @AUDIO_PCI_ID@, and @IGPU_PCI_ID@ before installing.
+# See docs/TEMPLATES.md.
+
+conf=/etc/modprobe.d/dynamicgpu-vfio.conf
+kver=$(uname -r)
+moddir=/usr/lib/modules/${kver}
+
+test -r "$conf"
+grep -qx 'options vfio-pci ids=@GPU_PCI_ID@,@AUDIO_PCI_ID@' "$conf"
+! grep -q '@IGPU_PCI_ID@' "$conf"
+! grep -q 'softdep' "$conf"
+
+test -e "${moddir}/kernel/drivers/vfio/vfio.ko.zst" \
+  -o -e "${moddir}/kernel/drivers/vfio/vfio.ko"
+test -e "${moddir}/kernel/drivers/vfio/pci/vfio-pci.ko.zst" \
+  -o -e "${moddir}/kernel/drivers/vfio/pci/vfio-pci.ko"
+test -e "${moddir}/kernel/drivers/vfio/vfio_iommu_type1.ko.zst" \
+  -o -e "${moddir}/kernel/drivers/vfio/vfio_iommu_type1.ko"
+
+! ls "${moddir}"/extramodules/nvidia.ko* >/dev/null 2>&1
+! ls "${moddir}"/extramodules/nvidia-drm.ko* >/dev/null 2>&1
+! ls "${moddir}"/extramodules/nvidia-modeset.ko* >/dev/null 2>&1
+! ls "${moddir}"/kernel/sound/hda/controllers/snd-hda-intel.ko* >/dev/null 2>&1
+
+echo "dynamicgpu-vfio-ids: ID file and VFIO modules are present"

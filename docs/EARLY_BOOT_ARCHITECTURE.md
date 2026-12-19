@@ -106,7 +106,7 @@ These files are proposed for a later implementation phase. They were not created
 Keep the current command line unless a later test proves an extra IOMMU flag is required:
 
 ```text
-root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw loglevel=3 quiet
+root=UUID=@ROOT_UUID@ rw loglevel=3 quiet
 ```
 
 IOMMU is already active without `intel_iommu=on`. Do not add `vfio-pci.ids=` on the command line as the isolation method.

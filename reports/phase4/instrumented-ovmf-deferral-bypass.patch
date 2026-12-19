@@ -1,0 +1,141 @@
+diff --git a/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c b/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c
+index bf04a02..feb4631 100644
+--- a/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c
++++ b/MdeModulePkg/Universal/SecurityStubDxe/Defer3rdPartyImageLoad.c
+@@ -6,6 +6,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+ 
+ **/
+ #include "Defer3rdPartyImageLoad.h"
++#include <Protocol/LoadFile2.h>
++#include <Protocol/PciIo.h>
+ 
+ //
+ // The structure to save the deferred 3rd party image information.
+@@ -35,6 +37,105 @@ EFI_DEFERRED_IMAGE_LOAD_PROTOCOL  mDeferredImageLoad = {
+   GetDefferedImageInfo
+ };
+ 
++/**
++  Identify the PCI option-ROM image device-path form emitted by PciBusDxe.
++
++  PciBusDxe appends a terminal MEDIA_RELATIVE_OFFSET_RANGE node to the PCI
++  controller device path, and exposes LoadFile2 and PCI I/O on that same
++  controller handle. Require all of these properties so other third-party
++  LoadFile/LoadFile2 images remain subject to the normal deferral policy.
++
++  @param[in] File  Image device path passed to Security2 FileAuthentication.
++
++  @retval TRUE   File is a PCI option-ROM image supplied by a PCI I/O handle.
++  @retval FALSE  File does not match that specific device-path/protocol form.
++**/
++STATIC
++BOOLEAN
++IsPciOptionRomImage (
++  IN CONST EFI_DEVICE_PATH_PROTOCOL  *File
++  )
++{
++  EFI_DEVICE_PATH_PROTOCOL                    *Node;
++  EFI_DEVICE_PATH_PROTOCOL                    *RemainingDevicePath;
++  EFI_HANDLE                                  PciHandle;
++  EFI_PCI_IO_PROTOCOL                        *PciIo;
++  EFI_LOAD_FILE2_PROTOCOL                    *LoadFile2;
++  MEDIA_RELATIVE_OFFSET_RANGE_DEVICE_PATH    *OffsetRange;
++  UINTN                                      Segment;
++  UINTN                                      Bus;
++  UINTN                                      Device;
++  UINTN                                      Function;
++  EFI_STATUS                                 Status;
++
++  if (File == NULL) {
++    return FALSE;
++  }
++
++  Node = (EFI_DEVICE_PATH_PROTOCOL *)File;
++  while (!IsDevicePathEnd (Node)) {
++    if ((DevicePathType (Node) == MEDIA_DEVICE_PATH) &&
++        (DevicePathSubType (Node) == MEDIA_RELATIVE_OFFSET_RANGE_DP))
++    {
++      if ((DevicePathNodeLength (Node) != sizeof (MEDIA_RELATIVE_OFFSET_RANGE_DEVICE_PATH)) ||
++          !IsDevicePathEnd (NextDevicePathNode (Node)))
++      {
++        return FALSE;
++      }
++
++      OffsetRange = (MEDIA_RELATIVE_OFFSET_RANGE_DEVICE_PATH *)Node;
++      if (OffsetRange->StartingOffset > OffsetRange->EndingOffset) {
++        return FALSE;
++      }
++
++      RemainingDevicePath = (EFI_DEVICE_PATH_PROTOCOL *)File;
++      Status              = gBS->LocateDevicePath (
++                                  &gEfiPciIoProtocolGuid,
++                                  &RemainingDevicePath,
++                                  &PciHandle
++                                  );
++      if (EFI_ERROR (Status) || (RemainingDevicePath != Node)) {
++        return FALSE;
++      }
++
++      Status = gBS->HandleProtocol (
++                      PciHandle,
++                      &gEfiPciIoProtocolGuid,
++                      (VOID **)&PciIo
++                      );
++      if (EFI_ERROR (Status) || (PciIo == NULL) || (PciIo->RomImage == NULL) ||
++          (OffsetRange->EndingOffset >= PciIo->RomSize))
++      {
++        return FALSE;
++      }
++
++      Status = gBS->HandleProtocol (
++                      PciHandle,
++                      &gEfiLoadFile2ProtocolGuid,
++                      (VOID **)&LoadFile2
++                      );
++      if (EFI_ERROR (Status) || (LoadFile2 == NULL)) {
++        return FALSE;
++      }
++
++      Status = PciIo->GetLocation (PciIo, &Segment, &Bus, &Device, &Function);
++      if (EFI_ERROR (Status)) {
++        return FALSE;
++      }
++
++      DEBUG ((DEBUG_INFO,
++        "[GOPDIAG] PCI_ROM_DEFERRAL_BYPASS pci=%04x:%02x:%02x.%x range=%lx-%lx path=%p\n",
++        (UINT32)Segment, (UINT32)Bus, (UINT32)Device, (UINT32)Function,
++        OffsetRange->StartingOffset, OffsetRange->EndingOffset, File));
++      return TRUE;
++    }
++
++    Node = NextDevicePathNode (Node);
++  }
++
++  return FALSE;
++}
++
+ /**
+   Return whether the file comes from FV.
+ 
+@@ -325,7 +426,7 @@ Defer3rdPartyImageLoad (
+     return EFI_SUCCESS;
+   }
+ 
+-  if (FileFromFv (File)) {
++  if (FileFromFv (File) || IsPciOptionRomImage (File)) {
+     return EFI_SUCCESS;
+   }
+ 
+diff --git a/MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf b/MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+index 32c6b13..4b49df4 100644
+--- a/MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++++ b/MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+@@ -42,6 +42,8 @@
+   gEfiEndOfDxeEventGroupGuid                    ## CONSUMES ## Event
+ 
+ [Protocols]
++  gEfiPciIoProtocolGuid                           ## CONSUMES
++  gEfiLoadFile2ProtocolGuid                       ## CONSUMES
+   gEfiSecurityArchProtocolGuid                  ## PRODUCES
+   gEfiSecurity2ArchProtocolGuid                 ## PRODUCES
+   gEfiDeferredImageLoadProtocolGuid             ## PRODUCES

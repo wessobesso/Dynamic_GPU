@@ -216,7 +216,7 @@ Audio `D0` depends on the GPU function. The ids list already names `10de:2d59` b
 Current default Arch entry:
 
 ```text
-linux   /vmlinuz-linux root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw  loglevel=3 quiet
+linux   /vmlinuz-linux root=UUID=@ROOT_UUID@ rw  loglevel=3 quiet
 initrd  /intel-ucode.img /initramfs-linux.img
 ```
 
@@ -248,7 +248,7 @@ The proposed fallback entry is therefore sufficient to boot the preserved origin
 | --- | --- |
 | Boot method | UEFI GRUB |
 | Current EFI entry | `Boot0004* Arch` → `\EFI\Arch\grubx64.efi` on `/boot` |
-| ESP | `/dev/nvme1n1p1`, vfat, UUID `D049-DB1F`, mounted at `/boot` |
+| ESP | `/dev/nvme1n1p1`, vfat, UUID `@ESP_UUID@`, mounted at `/boot` |
 | GRUB config | `/boot/grub/grub.cfg`, generated 2026-11-18 |
 | GRUB defaults | `/etc/default/grub` |
 | Menu style | `GRUB_TIMEOUT_STYLE=menu`, timeout 5 seconds |
@@ -258,14 +258,14 @@ The proposed fallback entry is therefore sufficient to boot the preserved origin
 | Arch EFI binary | `/boot/EFI/Arch/grubx64.efi` |
 | `/boot` free space | 841 MiB available of 1022 MiB |
 
-GRUB searches the ESP by UUID `D049-DB1F`. Paths in `grub.cfg` are ESP-relative: `/vmlinuz-linux`, not `/boot/vmlinuz-linux`.
+GRUB searches the ESP by UUID `@ESP_UUID@`. Paths in `grub.cfg` are ESP-relative: `/vmlinuz-linux`, not `/boot/vmlinuz-linux`.
 
 ### Kernel command line
 
 Live `/proc/cmdline`:
 
 ```text
-BOOT_IMAGE=/vmlinuz-linux root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw loglevel=3 quiet
+BOOT_IMAGE=/vmlinuz-linux root=UUID=@ROOT_UUID@ rw loglevel=3 quiet
 ```
 
 `/etc/default/grub`:
@@ -407,9 +407,9 @@ menuentry 'Arch Linux pre-VFIO fallback' --class arch --class gnu-linux --class 
 	insmod gzio
 	insmod part_gpt
 	insmod fat
-	search --no-floppy --fs-uuid --set=root D049-DB1F
+	search --no-floppy --fs-uuid --set=root @ESP_UUID@
 	echo	'Loading Linux linux ...'
-	linux	/vmlinuz-linux root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw  loglevel=3 quiet
+	linux	/vmlinuz-linux root=UUID=@ROOT_UUID@ rw  loglevel=3 quiet
 	echo	'Loading pre-VFIO initial ramdisk ...'
 	initrd	/intel-ucode.img /initramfs-linux-pre-vfio.img
 }

@@ -5,7 +5,7 @@ Phase: 1 — Hardware Discovery (read_only=true)
 --- Host ---
 OS: Arch Linux
 Kernel: 7.3.4-arch1-2
-Cmdline: BOOT_IMAGE=/vmlinuz-linux root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw loglevel=3 quiet
+Cmdline: BOOT_IMAGE=/vmlinuz-linux root=UUID=@ROOT_UUID@ rw loglevel=3 quiet
 IOMMU enabled: true
   • IOMMU groups present under /sys/kernel/iommu_groups
   • IOMMU groups exist without intel_iommu=/amd_iommu= on cmdline (platform may force-enable IOMMU)

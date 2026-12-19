@@ -60,7 +60,7 @@ Use this when the new default boot fails, or when the internal display is unavai
 The fallback entry uses:
 
 ```text
-linux  /vmlinuz-linux root=UUID=5776e554-760f-4355-824c-03a871ff3d0b rw  loglevel=3 quiet
+linux  /vmlinuz-linux root=UUID=@ROOT_UUID@ rw  loglevel=3 quiet
 initrd /intel-ucode.img /initramfs-linux-pre-vfio.img
 ```
 
@@ -199,7 +199,7 @@ Keep `/root/dynamicgpu-phase2d-backup/` until the operator no longer needs the c
 4. Restore `/etc/mkinitcpio.conf`, remove `/etc/modprobe.d/dynamicgpu-vfio.conf`, and restore `/etc/grub.d/40_custom`.
 5. If needed, chroot and run `mkinitcpio -p linux` and `grub-mkconfig -o /boot/grub/grub.cfg`.
 
-Arch root UUID remains `5776e554-760f-4355-824c-03a871ff3d0b`. ESP UUID remains `D049-DB1F`.
+Arch root UUID remains `@ROOT_UUID@`. ESP UUID remains `@ESP_UUID@`.
 
 ### Windows boot entry disturbed
 

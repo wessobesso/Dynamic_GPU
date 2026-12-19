@@ -1,13 +1,87 @@
+# --- Build output ---
 /target/
+**/*.rs.bk
+.cargo-cache/
+
+# --- Existing report ignores (Phase 1–2 generated outputs) ---
 /reports/*.json
 /reports/*.md
 /reports/phase2/*.json
 /reports/phase2/*.txt
 !/reports/.gitkeep
 !/reports/phase2/.gitkeep
-**/*.rs.bk
+
+# --- Editor / IDE ---
 .idea/
 .vscode/
 *.swp
 *~
-.cargo-cache/
+
+# --- Python cache ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Firmware / VBIOS / NVIDIA driver extracts ---
+*.rom
+*.efi
+*.sys
+/artifacts/nvpcf/nvpcf.sys
+/artifacts/nvpcf/nvpcf.inf
+
+# --- Host ACPI dump (machine firmware; keep local only) ---
+/artifacts/nvpcf/ssdt21.dsl
+
+# --- VM disks, ISOs, firmware NVRAM ---
+*.iso
+*.qcow2
+*.qcow
+*.vmdk
+*.vdi
+*.raw
+*.img
+*.fd
+*.nvram
+
+# --- Screenshots and captured images ---
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.bmp
+
+# --- Generated logs and boot images ---
+*.log
+*.cpio
+*.cpio.*
+initramfs-*.img
+/boot/
+
+# --- Backups ---
+**/backups/
+*.bak
+*.old
+*.orig
+*.rej
+
+# --- Unpacked initramfs accidentally extracted into host/r0 ---
+# Keep only R0 project source; ignore distro initramfs leftovers.
+/host/r0/*
+!/host/r0/install-r0.sh
+!/host/r0/rollback-r0.sh
+!/host/r0/udev/
+!/host/r0/udev/**
+!/host/r0/sddm.conf.d/
+!/host/r0/sddm.conf.d/**
+!/host/r0/plasma-workspace-env/
+!/host/r0/plasma-workspace-env/**
+!/host/r0/environment.d/
+!/host/r0/environment.d/**

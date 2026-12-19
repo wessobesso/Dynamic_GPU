@@ -1,0 +1,12 @@
+# DynamicGPU R0: colon-free Intel iGPU DRM symlinks for KWin env vars.
+# Template: replace @IGPU_BDF@ and @IGPU_PCI_ID@ before installing.
+# See docs/TEMPLATES.md.
+# Match PCI BDF @IGPU_BDF@ (verified Intel @IGPU_PCI_ID@), not a fixed cardN index.
+# Do not use /dev/dri/by-path names containing ':' — KWIN_DRM_DEVICES splits on ':'.
+
+ACTION=="remove", GOTO="dynamicgpu_dri_intel_end"
+
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="@IGPU_BDF@", SYMLINK+="dri/intel-card"
+SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", KERNELS=="@IGPU_BDF@", SYMLINK+="dri/intel-render"
+
+LABEL="dynamicgpu_dri_intel_end"

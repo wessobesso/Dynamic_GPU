@@ -1,0 +1,14 @@
+--- dynamicgpu-win11.inactive.baseline.xml	2026-12-17 17:40:53.448888914 -0500
++++ dynamicgpu-win11.phase-d.proposed.xml	2026-12-17 17:43:57.750782211 -0500
+@@ -190,6 +190,10 @@
+     <qemu:arg value='-acpitable'/>
+     <qemu:arg value='file=/var/lib/libvirt/images/dynamicgpu-win11/acpi/SSDT1.dat'/>
+     <qemu:arg value='-acpitable'/>
+-    <qemu:arg value='file=/var/lib/libvirt/images/dynamicgpu-win11/acpi/SSDT_NPCF.aml'/>
++    <qemu:arg value='file=/var/lib/libvirt/images/dynamicgpu-win11/acpi/SSDT_NPCF_MAILBOX.aml'/>
++    <qemu:arg value='-chardev'/>
++    <qemu:arg value='socket,id=nvpcf,path=/run/dynamicgpu/nvpcf.sock,server=off'/>
++    <qemu:arg value='-device'/>
++    <qemu:arg value='isa-serial,chardev=nvpcf,iobase=0x5e0,index=1,irq=3'/>
+   </qemu:commandline>
+ </domain>

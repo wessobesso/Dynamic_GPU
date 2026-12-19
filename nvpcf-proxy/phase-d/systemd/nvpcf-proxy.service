@@ -1,0 +1,48 @@
+# Design-only unit — do NOT install/enable without explicit apply approval.
+# Template: replace @DYNAMICGPU_ROOT@ with the install prefix before copying this unit.
+# See docs/TEMPLATES.md.
+#
+# RuntimeDirectory creates /run/dynamicgpu as root:libvirt-qemu mode 0750 for
+# the lifetime of the service. The daemon then binds nvpcf.sock and chowns it
+# to the service user with group libvirt-qemu mode 0660.
+#
+# Ordering: this unit must be active (socket listening + .ready) before any
+# domain that uses the nvpcf chardev is started. See ORDERING.md.
+
+[Unit]
+Description=DynamicGPU NVPCF proxy (fixture mailbox)
+Documentation=file://@DYNAMICGPU_ROOT@/nvpcf-proxy/phase-d/ORDERING.md
+After=network-pre.target
+Before=libvirtd.service
+# Soft dependency: libvirt may already be running; VM start still gated by
+# the wait-ready helper / hook checking /run/dynamicgpu/nvpcf.sock.ready.
+
+[Service]
+Type=simple
+# Prefer a dedicated system user that is a member of libvirt-qemu so chown
+# of the socket group succeeds without running as root. Root works too.
+User=root
+Group=libvirt-qemu
+RuntimeDirectory=dynamicgpu
+RuntimeDirectoryMode=0750
+# Ensure the runtime dir group is libvirt-qemu (RuntimeDirectoryMode alone
+# keeps the service Group as the directory group when Group= is set).
+UMask=0077
+ExecStart=/usr/bin/python3 @DYNAMICGPU_ROOT@/nvpcf-proxy/daemon/nvpcf_proxy.py \
+    /run/dynamicgpu/nvpcf.sock \
+    --listen \
+    --owner-file /run/dynamicgpu/owner \
+    --socket-group libvirt-qemu
+# Fail-closed: both GPU+audio must be vfio-pci → WINDOWS_OWNED; else write
+# QUIESCED and exit 1 (unit fails before ExecStart). Never trusts a stale owner file.
+ExecStartPre=/usr/bin/python3 @DYNAMICGPU_ROOT@/nvpcf-proxy/daemon/nvpcf_set_owner.py \
+    --owner-file /run/dynamicgpu/owner
+Restart=on-failure
+RestartSec=1
+# Restart applies to the main process only; ExecStartPre gate failures leave the unit failed.
+# Keep the listen socket across QEMU disconnects; only exit on unit stop.
+KillMode=control-group
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

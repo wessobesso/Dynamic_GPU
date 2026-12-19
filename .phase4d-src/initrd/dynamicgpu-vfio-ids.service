@@ -1,0 +1,10 @@
+[Unit]
+Description=DynamicGPU VFIO ID and module preflight
+DefaultDependencies=no
+Before=systemd-modules-load.service
+ConditionPathExists=/etc/initrd-release
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/dynamicgpu-vfio-ids

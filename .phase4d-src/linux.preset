@@ -1,0 +1,11 @@
+# mkinitcpio preset file for the 'linux' package
+
+ALL_kver="/boot/vmlinuz-linux"
+
+PRESETS=('default' 'vfio')
+
+default_image="/boot/initramfs-linux.img"
+
+vfio_config="/etc/mkinitcpio-vfio.conf"
+vfio_image="/boot/initramfs-linux-vfio.img"
+vfio_kver="/boot/vmlinuz-linux"
