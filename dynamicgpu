@@ -1,5 +1,6 @@
 #!/bin/sh
-# Opens the DynamicGPU menu:  ./dynamicgpu   (or  sudo ./dynamicgpu  to change the GPU)
+# Opens the DynamicGPU menu:  sudo ./dynamicgpu
+# Without sudo it only looks: confirming the GPU roles and switching need root.
 #
 # 1. Finds the program: this folder's build from source, or else the
 #    installed package, which needs no build tools.
@@ -9,8 +10,13 @@
 # 3. If the build tools are missing and there is nothing to start, offers to
 #    install them with pacman. Never updates the system.
 # 4. Starts the menu, which checks everything the program itself needs
-#    (crates/dynamicgpu-core/src/requirements.rs).
+#    (crates/dynamicgpu-core/src/requirements.rs) and, on first use, asks the
+#    user to confirm which GPU stays with Linux and which one moves
+#    (crates/dynamicgpu-core/src/role_setup.rs).
 set -eu
+# The menu tells the user to start this again with sudo, as they typed it.
+DYNAMICGPU_LAUNCHER=$0
+export DYNAMICGPU_LAUNCHER
 cd "$(dirname "$0")"
 program=target/release/dynamicgpu
 packaged=${DYNAMICGPU_PACKAGED:-/usr/bin/dynamicgpu}    # replaceable for tests
@@ -275,6 +281,10 @@ build_tools_setup() {
 start() {
     run=$1
     shift
+    if [ "$(id -u)" -ne 0 ]; then
+        say "Note: started without sudo, so DynamicGPU can only look." \
+            "Confirming the GPU roles and switching need root: sudo $DYNAMICGPU_LAUNCHER" ""
+    fi
     exec "$run" menu "$@"
 }
 
@@ -288,7 +298,9 @@ if [ "$(id -u)" -eq 0 ]; then
         say "Using the installed package ($packaged)."
         start "$packaged" "$@"
     fi
-    say "There is no build yet. Run it once without sudo: ./dynamicgpu" >&2
+    say "There is no build yet, and DynamicGPU is never compiled as root." \
+        "Build it once without sudo:  $DYNAMICGPU_LAUNCHER" \
+        "Then start it again with:    sudo $DYNAMICGPU_LAUNCHER" >&2
     exit 1
 fi
 

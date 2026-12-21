@@ -100,7 +100,7 @@ The simulated kernel behaves as the scripts' logs say it should. Only real hardw
 
 Each stage needs the owner's approval.
 
-1. Confirm the roles with `sudo dynamicgpu roles confirm`.
+1. Confirm the roles: `sudo ./dynamicgpu` asks on first launch.
 2. Run `sudo dynamicgpu switch-to-vm --check`. It changes nothing and covers the root-only checks.
 3. Build with `--features physical-switching`. Save all work and have a second way to reach the computer.
 4. Switch to VFIO and back without a VM.

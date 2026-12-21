@@ -4,13 +4,17 @@
 //! the result. Each vendor module owns its own sequence.
 
 mod amd;
+pub mod automation;
 mod intel;
 mod nvidia;
 pub mod verify;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
 
 use crate::discovery::SystemRoot;
+use crate::error::Error;
 use crate::hardware::{self, Vendor};
 use crate::host::{amd::AMD, intel::INTEL, nvidia::NVIDIA, plasma::PlasmaHost, HostGpu};
 use crate::platform;
@@ -43,11 +47,81 @@ pub enum Outcome {
     RebootRequired,
 }
 
+/// Why a switch did not end as requested, for programs that call DynamicGPU.
+///
+/// The reasons stay the explanation for people; this only sorts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// Another DynamicGPU command holds the lock.
+    Busy,
+    /// The GPU roles are not confirmed, or no longer match the hardware.
+    RolesUnconfirmed,
+    /// The caller authorized another GPU than the confirmed primary GPU.
+    AuthorizationMismatch,
+    /// The hardware is not supported, not ready, or needs a trial that was not agreed to.
+    NotAllowed,
+    /// No implementation exists, or this build cannot change devices.
+    NotAvailable,
+    /// The GPU is already where it was asked to go, or was never moved.
+    WrongPosition,
+    /// An earlier switch was interrupted or did not finish cleanly.
+    Unfinished,
+    /// A check before the first change failed.
+    Preflight,
+    /// DynamicGPU could not read or save what it needs.
+    System,
+    /// The switch failed after it had started.
+    SwitchFailed,
+    /// A driver is stuck. Only a restart helps.
+    DriverStuck,
+}
+
+/// A check of the result by a fresh look at the hardware.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verification {
+    pub passed: bool,
+    /// Every difference found. Empty if it passed.
+    pub problems: Vec<String>,
+}
+
+/// What happened along the way, beyond the outcome.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trace {
+    /// The last check before the first change passed, and the record says so.
+    pub started: bool,
+    /// The authorized GPU was compared with the confirmed primary GPU, and matched.
+    pub authorized: bool,
+    /// The check of the requested result.
+    pub verification: Option<Verification>,
+    /// A rollback was attempted. `None` inside means it stopped before its check.
+    pub rollback: Option<Option<Verification>>,
+    /// The hardware status that decided whether a switch may start.
+    pub selection: Option<Status>,
+    pub log_file: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Report {
     pub outcome: Outcome,
     pub reasons: Vec<String>,
     pub log: Vec<String>,
+    /// Set for every outcome except `Ready` and `Completed`.
+    pub cause: Option<Cause>,
+    pub trace: Trace,
+}
+
+impl Report {
+    /// Refused before DynamicGPU looked at anything.
+    pub fn refused(cause: Cause, reason: impl Into<String>) -> Self {
+        Self {
+            outcome: Outcome::Refused,
+            reasons: vec![reason.into()],
+            log: Vec::new(),
+            cause: Some(cause),
+            trace: Trace::default(),
+        }
+    }
 }
 
 pub struct Request<'a> {
@@ -59,62 +133,127 @@ pub struct Request<'a> {
     /// Run every check, then stop. Changes nothing.
     pub check_only: bool,
     pub echo: bool,
+    /// The address of the primary GPU that a calling program authorized. Checked
+    /// under the lock, so the roles cannot change in between. `None` for people,
+    /// who see the roles before they type "yes".
+    pub authorized_gpu: Option<&'a str>,
 }
 
 /// Perform, or only check, a switch.
 pub fn switch(system: &mut dyn System, request: &Request<'_>) -> Report {
+    let mut trace = Trace::default();
+    switch_traced(system, request, &mut trace)
+}
+
+/// Like [`switch`], with the trace kept outside, so that it survives a panic.
+pub(crate) fn switch_traced(
+    system: &mut dyn System,
+    request: &Request<'_>,
+    trace: &mut Trace,
+) -> Report {
     let mut log = Vec::new();
-    let (outcome, reasons) = match attempt(system, request, &mut log) {
-        Ok(result) => result,
-        Err(why) => (Outcome::Refused, vec![why]),
+    let (outcome, reasons, cause) = match attempt(system, request, &mut log, trace) {
+        Ok((outcome, reasons, cause)) => (outcome, reasons, cause),
+        Err((cause, why)) => (Outcome::Refused, vec![why], Some(cause)),
+    };
+    let cause = match outcome {
+        Outcome::Ready | Outcome::Completed => None,
+        Outcome::RolledBack | Outcome::NeedsAttention => Some(Cause::SwitchFailed),
+        Outcome::RebootRequired => Some(Cause::DriverStuck),
+        Outcome::Refused => cause.or(Some(Cause::Preflight)),
     };
     Report {
         outcome,
         reasons,
         log,
+        cause,
+        trace: trace.clone(),
     }
 }
 
-type Ending = (Outcome, Vec<String>);
+/// The outcome, its reasons, and for a refusal the cause.
+type Ending = (Outcome, Vec<String>, Option<Cause>);
+type Refusal = (Cause, String);
+
+fn because(cause: Cause) -> impl FnOnce(String) -> Refusal {
+    move |why| (cause, why)
+}
 
 fn attempt(
     system: &mut dyn System,
     request: &Request<'_>,
     lines: &mut Vec<String>,
-) -> Result<Ending, String> {
+    trace: &mut Trace,
+) -> Result<Ending, Refusal> {
     let root = system.root().clone();
     let store = StateStore::new(request.state_dir);
     let _lock = match request.check_only {
         true => None,
-        false => Some(store.lock().map_err(|e| e.to_string())?),
+        false => Some(store.lock().map_err(|e| match e {
+            Error::Message(why) => (Cause::Busy, why),
+            other => (Cause::System, other.to_string()),
+        })?),
     };
 
     if request.check_only && store.busy() {
-        return Err("A switch is running right now.".into());
+        return Err((Cause::Busy, "A switch is running right now.".into()));
     }
 
-    let inventory = hardware::discover(&root).map_err(|e| e.to_string())?;
+    let inventory = hardware::discover(&root).map_err(|e| (Cause::System, e.to_string()))?;
     let saved = RoleStore::new(request.state_dir)
         .load()
-        .map_err(|e| format!("The saved GPU roles cannot be used: {e}"))?
-        .ok_or("The GPU roles have not been confirmed.")?;
-    let roles = saved.resolve(&inventory)?;
-    let boot = boot_id(&root).ok_or("This boot cannot be identified.")?;
-    let record = store.load(&root).map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            (
+                Cause::RolesUnconfirmed,
+                format!("The saved GPU roles cannot be used: {e}"),
+            )
+        })?
+        .ok_or((
+            Cause::RolesUnconfirmed,
+            "The GPU roles have not been confirmed.".to_string(),
+        ))?;
+    let roles = saved
+        .resolve(&inventory)
+        .map_err(because(Cause::RolesUnconfirmed))?;
+    if let Some(gpu) = request.authorized_gpu {
+        if gpu != roles.primary.address() {
+            return Err((
+                Cause::AuthorizationMismatch,
+                format!(
+                    "The authorization is for {gpu}, but the confirmed primary GPU is {}.",
+                    roles.primary.address()
+                ),
+            ));
+        }
+        trace.authorized = true;
+    }
+    let boot =
+        boot_id(&root).ok_or((Cause::System, "This boot cannot be identified.".to_string()))?;
+    let record = store
+        .load(&root)
+        .map_err(|e| (Cause::System, e.to_string()))?;
 
     let devices = match (request.direction, record) {
         (Direction::ToVm, record) => {
             match record.map(|r| r.position) {
                 None | Some(Position::Host) => {}
-                Some(Position::Vm) => return Err("The GPU is already with the VM side.".into()),
-                Some(other) => return Err(unfinished(other)),
+                Some(Position::Vm) => {
+                    return Err((
+                        Cause::WrongPosition,
+                        "The GPU is already with the VM side.".into(),
+                    ))
+                }
+                Some(other) => return Err((Cause::Unfinished, unfinished(other))),
             }
             let selection = select(&inventory, Some(&saved), request.registry);
+            trace.selection = Some(selection.status);
             match request.check_only {
-                false => may_start(&selection, request.trial)?,
+                false => {
+                    may_start(&selection, request.trial).map_err(because(Cause::NotAllowed))?
+                }
                 // Hardware that is ruled out must not look ready.
                 true if selection.status == Status::Unsupported => {
-                    return Err(selection.reasons.join(" "))
+                    return Err((Cause::NotAllowed, selection.reasons.join(" ")))
                 }
                 true if !selection.switching_allowed() => {
                     lines.push("Apart from the checks below, switching is blocked because:".into());
@@ -122,56 +261,73 @@ fn attempt(
                 }
                 true => {}
             }
-            DeviceGroup::approve(&root, roles.primary).map_err(explain)?
+            DeviceGroup::approve(&root, roles.primary)
+                .map_err(|stop| (Cause::Preflight, explain(stop)))?
         }
         (Direction::ToHost, Some(record)) => {
             match record.position {
                 Position::Vm => {}
-                Position::Host => return Err("The GPU is already on Linux.".into()),
-                other => return Err(unfinished(other)),
+                Position::Host => {
+                    return Err((Cause::WrongPosition, "The GPU is already on Linux.".into()))
+                }
+                other => return Err((Cause::Unfinished, unfinished(other))),
             }
             if record.devices.gpu.address() != roles.primary.address() {
-                return Err("The GPU that was moved is not the confirmed primary GPU.".into());
+                return Err((
+                    Cause::RolesUnconfirmed,
+                    "The GPU that was moved is not the confirmed primary GPU.".into(),
+                ));
             }
             // Version changes must not strand the GPU, so only the code has to exist.
             if !request.check_only {
                 let s = select(&inventory, Some(&saved), request.registry);
+                trace.selection = Some(s.status);
                 if let Some(m) = s.matches.iter().find(|m| !m.available) {
-                    return Err(format!("The {:?} implementation is not available.", m.part));
+                    return Err((
+                        Cause::NotAvailable,
+                        format!("The {:?} implementation is not available.", m.part),
+                    ));
                 }
             }
             record.devices
         }
         (Direction::ToHost, None) => {
-            return Err("DynamicGPU has not moved this GPU since the last start.".into())
+            return Err((
+                Cause::WrongPosition,
+                "DynamicGPU has not moved this GPU since the last start.".into(),
+            ))
         }
     };
 
     // Each part is chosen by its own vendor. A vendor without code is refused.
+    let preflight = |stop| (Cause::Preflight, explain(stop));
     match inventory.cpu.vendor {
-        Vendor::Intel => platform::intel::check(&root, &inventory).map_err(explain)?,
-        Vendor::Amd => platform::amd::check(&root, &inventory).map_err(explain)?,
-        other => return Err(missing(Part::Platform, other)),
+        Vendor::Intel => platform::intel::check(&root, &inventory).map_err(preflight)?,
+        Vendor::Amd => platform::amd::check(&root, &inventory).map_err(preflight)?,
+        other => return Err((Cause::NotAvailable, missing(Part::Platform, other))),
     }
     let maker = match roles.host.vendor {
         Vendor::Intel => &INTEL,
         Vendor::Amd => &AMD,
         Vendor::Nvidia => &NVIDIA,
-        other => return Err(missing(Part::Host, other)),
+        other => return Err((Cause::NotAvailable, missing(Part::Host, other))),
     };
-    let mut host = PlasmaHost::new(maker, roles, &devices).map_err(explain)?;
+    let mut host = PlasmaHost::new(maker, roles, &devices).map_err(preflight)?;
     let sequence = match roles.primary.vendor {
         Vendor::Nvidia => Sequence::Nvidia,
         Vendor::Amd => Sequence::Amd,
         Vendor::Intel => Sequence::Intel,
-        other => return Err(missing(Part::Switching, other)),
+        other => return Err((Cause::NotAvailable, missing(Part::Switching, other))),
     };
 
     let file = match request.check_only {
         true => None,
         false => {
-            let (path, file) = store.open_log().map_err(|e| e.to_string())?;
+            let (path, file) = store
+                .open_log()
+                .map_err(|e| (Cause::System, e.to_string()))?;
             lines.push(format!("Log: {}", path.display()));
+            trace.log_file = Some(path);
             Some(file)
         }
     };
@@ -183,6 +339,7 @@ fn attempt(
         roles,
         host: &mut host,
         sequence,
+        trace,
     };
     let ending = match (request.direction, request.check_only) {
         (Direction::ToVm, true) => job.only_check(Direction::ToVm),
@@ -286,6 +443,18 @@ struct Job<'a, 'r> {
     roles: Roles<'a>,
     host: &'a mut dyn HostGpu,
     sequence: Sequence,
+    trace: &'a mut Trace,
+}
+
+/// What a fresh look at the hardware is for.
+#[derive(Clone, Copy)]
+enum Purpose {
+    /// The requested result.
+    Result,
+    /// The way back after a failure.
+    Rollback,
+    /// Nothing was changed; only whether sleep may be allowed again.
+    Untouched,
 }
 
 impl Job<'_, '_> {
@@ -300,8 +469,12 @@ impl Job<'_, '_> {
         let result =
             result.and_then(|()| sleep::not_falling_asleep(self.run.system).map_err(Stop::Refused));
         match result {
-            Ok(()) => (Outcome::Ready, Vec::new()),
-            Err(stop) => (Outcome::Refused, vec![explain(stop)]),
+            Ok(()) => (Outcome::Ready, Vec::new(), None),
+            Err(stop) => (
+                Outcome::Refused,
+                vec![explain(stop)],
+                Some(Cause::Preflight),
+            ),
         }
     }
 
@@ -312,23 +485,30 @@ impl Job<'_, '_> {
             .and_then(|()| load_vfio(self.run, self.sequence.vendor()));
         let mark = match prepared {
             Ok(mark) => mark,
-            Err(stop) => return (Outcome::Refused, vec![explain(stop)]),
+            Err(stop) => {
+                return (
+                    Outcome::Refused,
+                    vec![explain(stop)],
+                    Some(Cause::Preflight),
+                )
+            }
         };
         // Before the first change, and without the vendor module's help.
         if let Err(why) = sleep::hold(self.run.system) {
-            return self.refuse_untouched(why);
+            return self.refuse_untouched(why, Cause::Preflight);
         }
         self.run
             .log("Sleep is blocked until the GPU is back on Linux.");
         // On disk before the first change, so a crash is always noticed.
         if let Err(e) = self.run.milestone("ready to move") {
-            return self.refuse_untouched(format!("Progress cannot be saved: {e}"));
+            return self.refuse_untouched(format!("Progress cannot be saved: {e}"), Cause::System);
         }
+        self.trace.started = true;
 
         let moved = self
             .sequence
             .to_vm(self.run, self.devices, self.host, &mark)
-            .and_then(|()| self.confirm(Expected::Vm))
+            .and_then(|()| self.confirm(Expected::Vm, Purpose::Result))
             // The GPU must never stay with the VM side unprotected.
             .and_then(|()| sleep::hold(self.run.system).map_err(Stop::Failed));
         let failure = match moved {
@@ -339,10 +519,11 @@ impl Job<'_, '_> {
 
         self.run.log(format!("Failed: {failure}"));
         self.run.passed("rolling back");
+        self.trace.rollback = Some(None);
         let recovered = self
             .sequence
             .recover(self.run, self.devices, self.host, &mark)
-            .and_then(|()| self.confirm(Expected::Host));
+            .and_then(|()| self.confirm(Expected::Host, Purpose::Rollback));
         match recovered {
             Ok(()) => self.end(Position::Host, Outcome::RolledBack, vec![failure]),
             Err(Stop::Hung(why)) => self.hung(vec![failure, why]),
@@ -356,7 +537,7 @@ impl Job<'_, '_> {
     fn take_back(&mut self) -> Ending {
         // Normally still in place. This also notices if somebody removed it.
         if let Err(why) = sleep::hold(self.run.system) {
-            return (Outcome::Refused, vec![why]);
+            return (Outcome::Refused, vec![why], Some(Cause::Preflight));
         }
         let mark = match self
             .sequence
@@ -369,18 +550,26 @@ impl Job<'_, '_> {
                 Ok(mark)
             }) {
             Ok(mark) => mark,
-            Err(stop) => return (Outcome::Refused, vec![explain(stop)]),
+            Err(stop) => {
+                return (
+                    Outcome::Refused,
+                    vec![explain(stop)],
+                    Some(Cause::Preflight),
+                )
+            }
         };
         if let Err(e) = self.run.milestone("ready to return") {
             return (
                 Outcome::Refused,
                 vec![format!("Progress cannot be saved: {e}")],
+                Some(Cause::System),
             );
         }
+        self.trace.started = true;
         let moved = self
             .sequence
             .to_host(self.run, self.devices, self.host, &mark)
-            .and_then(|()| self.confirm(Expected::Host));
+            .and_then(|()| self.confirm(Expected::Host, Purpose::Result));
         match moved {
             Ok(()) => self.end(Position::Host, Outcome::Completed, Vec::new()),
             Err(Stop::Hung(why)) => self.hung(vec![why]),
@@ -393,12 +582,21 @@ impl Job<'_, '_> {
         }
     }
 
-    fn confirm(&mut self, expected: Expected) -> Result<(), Stop> {
+    fn confirm(&mut self, expected: Expected, purpose: Purpose) -> Result<(), Stop> {
         let host = (
             self.roles.host.address(),
             self.roles.host.pci.driver.as_deref(),
         );
         let wrong = verify(self.root, self.devices, host, expected);
+        let seen = Verification {
+            passed: wrong.is_empty(),
+            problems: wrong.clone(),
+        };
+        match purpose {
+            Purpose::Result => self.trace.verification = Some(seen),
+            Purpose::Rollback => self.trace.rollback = Some(Some(seen)),
+            Purpose::Untouched => {}
+        }
         if wrong.is_empty() {
             self.run
                 .log("Result confirmed by a fresh look at the hardware.");
@@ -420,17 +618,17 @@ impl Job<'_, '_> {
             Ok(()) if position == Position::Host => reasons.extend(self.allow_sleep()),
             Ok(()) => {}
         }
-        (outcome, reasons)
+        (outcome, reasons, None)
     }
 
     /// Nothing on the GPU was changed, but sleep may already be blocked.
-    fn refuse_untouched(&mut self, why: String) -> Ending {
+    fn refuse_untouched(&mut self, why: String, cause: Cause) -> Ending {
         let mut reasons = vec![why];
-        match self.confirm(Expected::Host) {
+        match self.confirm(Expected::Host, Purpose::Untouched) {
             Ok(()) => reasons.extend(self.allow_sleep()),
             Err(stop) => reasons.push(format!("Sleep stays blocked: {}", explain(stop))),
         }
-        (Outcome::Refused, reasons)
+        (Outcome::Refused, reasons, Some(cause))
     }
 
     /// Returns what went wrong, if anything.

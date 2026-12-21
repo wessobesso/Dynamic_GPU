@@ -163,12 +163,14 @@ The `reports/r0/` scripts stay unchanged until step 2 is physically verified. Af
 | --- | --- |
 | `hardware/` | Finds the CPU, GPUs, related devices and GPU users |
 | `roles.rs` | Suggests, checks and stores GPU roles |
+| `role_setup.rs` | Asks the user to confirm the roles and saves them: the first-launch screen and `roles confirm`. Never touches a device |
 | `selection.rs` | Matches implementations, lists obstacles and holds the switching gate |
 | `status.rs` | Shows who has each GPU and what to do next |
 | `menu.rs` | The numbered terminal menu. Shows the state and calls `switching`; changes nothing itself |
 | `setup.rs` | Checks the system, and manages DynamicGPU's own files |
 | `requirements.rs` | The one list of what DynamicGPU needs at run time: required, optional, and tools only one operation or diagnostic uses. The first-launch setup screen. Installs only through pacman, after a typed "yes"; never updates the system |
 | `sleep.rs` | Blocks sleep while the GPU is away; used by `switching/mod.rs`, not by the vendor modules |
+| `switching/automation.rs` | The interface for programs: reads `--authorize`, runs the same switch, and builds the one JSON response; see [INTEGRATION.md](INTEGRATION.md) |
 | `vm_guard.rs` | Tells libvirt whether a VM may start |
 | `capture.rs` | Writes a redacted hardware snapshot for tests |
 
@@ -176,7 +178,7 @@ Confirmed roles are stored in `/var/lib/dynamicgpu/roles.json`. The switching mo
 
 The older reset commands are hidden, work only on the reference laptop, and cannot reset anything in normal builds. Their preflight also cannot pass while `nvidia_drm` is loaded. The reset code contains fixed PCI addresses and NVIDIA-only checks, listed in the [inventory](COMPATIBILITY.md#6-older-code).
 
-Read-only commands need no special privileges. Anything that changes a device needs root and explicit confirmation.
+Read-only commands need no special privileges. Anything that changes a device needs root and explicit confirmation: a typed `yes` from a person, or `--authorize <command>:<primary GPU address>` from a program, which is compared with the confirmed primary GPU under the switch lock.
 
 ## Optional components
 

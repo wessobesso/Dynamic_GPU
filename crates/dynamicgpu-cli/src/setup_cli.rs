@@ -51,7 +51,7 @@ pub fn cmd_setup(command: Option<SetupCommand>, state_dir: &Path) -> Result<()> 
             println!();
             if confirmed.is_none() {
                 println!(
-                    "The GPU roles are only suggested. Confirm them: sudo dynamicgpu roles confirm"
+                    "The GPU roles are only suggested. Start DynamicGPU to confirm them: sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu"
                 );
             }
             match problems {
@@ -78,7 +78,7 @@ pub fn cmd_setup(command: Option<SetupCommand>, state_dir: &Path) -> Result<()> 
         }
         SetupCommand::Install => {
             let roles =
-                confirmed.context("confirm the GPU roles first: sudo dynamicgpu roles confirm")?;
+                confirmed.context("confirm the GPU roles first: start sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu")?;
             let account =
                 account.context("run this with sudo from the account that uses the desktop")?;
             println!("These files will be written for {}:", account.name);

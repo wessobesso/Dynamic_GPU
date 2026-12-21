@@ -348,6 +348,7 @@ impl Menu<'_> {
             trial,
             check_only,
             echo: false,
+            authorized_gpu: None,
         };
         self.backend.switch(&request)
     }
@@ -380,9 +381,9 @@ fn conflict(now: &Snapshot, direction: Direction) -> Result<(), String> {
         .status
         .as_ref()
         .map_err(|e| format!("the GPUs could not be read: {e}"))?;
-    let state = now
-        .state()
-        .ok_or("the primary GPU is not confirmed. Run: sudo dynamicgpu roles confirm")?;
+    let state = now.state().ok_or(
+        "the primary GPU is not confirmed. Start DynamicGPU again to confirm the GPU roles.",
+    )?;
     if status.switching_now {
         return Err("a switch is running right now.".into());
     }

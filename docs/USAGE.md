@@ -16,13 +16,14 @@
 | `setup install`, `setup remove` | Add or delete those files | Up to three files; see [INSTALL.md](INSTALL.md) |
 | `switch-to-vm --check`, `switch-to-host --check` | Run every check for a real switch | No |
 | `switch-to-vm`, `switch-to-host` | Switch | Refused in normal builds |
+| `switch-to-vm --json --authorize …`, `switch-to-host --json --authorize …` | Switch without questions, for programs; see [INTEGRATION.md](INTEGRATION.md) | Refused in normal builds |
 | `sleep` | Show whether sleep is blocked, and why | No |
 | `sleep block` | Put a missing sleep block back | One file in `/run` |
 | `sleep allow` | Remove a leftover block. Refused unless the GPU is verifiably with Linux | One file in `/run` |
 | `logs` | The log of the last switch; `--list` for all | No |
 | `capture -o file.json` | Save a redacted hardware snapshot | Writes that file |
 
-`status`, `discover` and `check` accept `--json`. Run `status` and the switch checks with `sudo`, because only root can see every program that uses a GPU.
+`status`, `discover` and `check` accept `--json`. The switch commands accept it too: they then never ask, and print one JSON object for every outcome. A real switch in that mode needs `--authorize`; see [INTEGRATION.md](INTEGRATION.md). Run `status` and the switch checks with `sudo`, because only root can see every program that uses a GPU.
 
 The hidden commands `diagnostics` and `reset` date from the first project phases and are only for the reference laptop. In normal builds, `reset` cannot reset anything.
 
@@ -30,9 +31,10 @@ The hidden commands `diagnostics` and `reset` date from the first project phases
 
 ```bash
 cd DynamicGPU
-./dynamicgpu          # look
-sudo ./dynamicgpu     # to change the GPU
+sudo ./dynamicgpu     # recommended, also for the first launch
 ```
+
+With the installed package: `sudo dynamicgpu menu`. Without `sudo` the menu only looks: confirming the GPU roles and switching need root, and the launcher says so. DynamicGPU is never compiled as root, so if there is no build yet, run `./dynamicgpu` once without `sudo`; it builds and then tells you to start it again with `sudo`.
 
 What the launcher does:
 
@@ -70,6 +72,19 @@ Choice 1 lists the packages and why each is needed. It asks you to type `yes`, t
 Installing is not offered while pacman has no package lists or another pacman is running. If the lists are more than a week old, it says so first. It never updates the system: that stays your decision (`sudo pacman -Syu`).
 
 GPU drivers, systemd, the desktop, kernel options and the IOMMU are not installed or changed. If one of them is missing, the program explains it and opens the menu, but switching will be refused until it is fixed. The [requirements](INSTALL.md#requirements) list everything.
+
+**GPU roles.** Next, if the GPU roles are not confirmed (or the saved ones no longer match the hardware), it shows the detected GPUs and the suggested roles: the host GPU stays with Linux and keeps the desktop; the primary GPU moves to the VM when you switch. Type `yes` to save them, and the menu opens. Nothing else is accepted as a yes. Confirming only writes `/var/lib/dynamicgpu/roles.json`; no GPU is switched, unbound or reset.
+
+| Situation | What happens |
+| --- | --- |
+| One integrated and one discrete GPU, or two discrete GPUs and only one drives a screen | Roles are suggested; you confirm them |
+| Two discrete GPUs that both, or neither, drive a screen, or a GPU of unclear type | Nothing is suggested. You type the number of the GPU that moves, then confirm |
+| Anything but two GPUs, or two integrated GPUs | Explained; the program exits |
+| Started without `sudo` | The roles are shown, then it asks you to start it again with `sudo ./dynamicgpu` (or `sudo dynamicgpu menu` for the package). Nothing is saved |
+| You answer anything but `yes` | Nothing is saved. It explains why the roles are needed and exits; it asks again next time |
+| A switch is running, or the GPU is with the VM | Roles are not changed. It exits |
+
+If the suggestion is wrong, `sudo dynamicgpu roles confirm --host <address> --primary <address>` sets the roles by PCI address. It uses the same checks and also asks for `yes`.
 
 The menu shows the primary GPU, its PCI address, its driver, who owns it, its state, the other parts of the card that move with it (such as GPU audio), and whether sleep is blocked. It reads everything again after each choice.
 
@@ -113,7 +128,7 @@ A refusal means that nothing was changed.
 | --- | --- |
 | The GPU is in use by ... | Close that program |
 | Some processes could not be inspected | Use `sudo` |
-| The GPU roles have not been confirmed | `sudo dynamicgpu roles confirm` |
+| The GPU roles have not been confirmed | Start `sudo ./dynamicgpu` again; it asks for them |
 | The saved GPU is missing or has moved | A card changed slots. Confirm the roles again |
 | KWin ... not the host GPU, or no fixed GPU | Follow [INSTALL.md](INSTALL.md#configure) |
 | The primary GPU is driving a screen | Connect the screen to the host GPU |

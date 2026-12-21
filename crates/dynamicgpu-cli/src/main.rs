@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use dynamicgpu_core::{
-    collect_report, discovery::SystemRoot, roles::DEFAULT_STATE_DIR, switching::Direction, vm_guard,
+    collect_report,
+    discovery::SystemRoot,
+    roles::DEFAULT_STATE_DIR,
+    switching::{self, Direction},
+    vm_guard,
 };
 
 /// The launcher reads this to tell the two builds apart.
@@ -25,12 +29,9 @@ const VERSION: &str = if cfg!(feature = "physical-switching") {
     name = "dynamicgpu",
     version = VERSION,
     about = "Move a discrete GPU between Linux and a virtual machine without a restart",
-    after_help = "First use:\n  \
-        1. dynamicgpu discover              see what was found\n  \
-        2. sudo dynamicgpu roles confirm    choose which GPU moves\n  \
-        3. dynamicgpu setup                 see what is still missing\n  \
-        4. sudo dynamicgpu switch-to-vm --check\n\n\
-        Menu: ./dynamicgpu in the project folder, or dynamicgpu menu\n\
+    after_help = "First use: sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu\n\
+        with the installed package. It checks what is missing and asks you to\n\
+        confirm which GPU stays with Linux and which one moves to the VM.\n\n\
         If something went wrong: dynamicgpu status"
 )]
 struct Cli {
@@ -140,7 +141,11 @@ enum OutputFormat {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => usage_error(error),
+    };
+    match cli.command {
         Commands::Menu { state } => menu_cli::cmd_menu(&state.state_dir),
         Commands::Status { json, state } => hardware_cli::cmd_status(json, &state.state_dir),
         Commands::Discover { json } => hardware_cli::cmd_discover(json),
@@ -158,6 +163,38 @@ fn main() -> Result<()> {
         Commands::VmGuard { state } => cmd_vm_guard(&state.state_dir),
         Commands::Diagnostics { format, output } => cmd_diagnostics(format, output),
         Commands::Reset(cmd) => reset_cli::run(cmd),
+    }
+}
+
+/// A switch command in JSON mode answers even a wrong command line in JSON.
+fn usage_error(error: clap::Error) -> ! {
+    use clap::error::ErrorKind;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let direction = match args.first().map(String::as_str) {
+        Some("switch-to-vm") => Some(Direction::ToVm),
+        Some("switch-to-host") => Some(Direction::ToHost),
+        _ => None,
+    };
+    let quiet = matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    match direction {
+        Some(direction) if !quiet && args.iter().any(|a| a == "--json") => {
+            let text = error.render().to_string();
+            let message = text
+                .lines()
+                .next()
+                .unwrap_or("The command line could not be understood.")
+                .trim_start_matches("error: ")
+                .to_string();
+            let response = switching::automation::Response::usage(direction, message);
+            println!("{}", response.to_json());
+            std::process::exit(response.exit_code);
+        }
+        _ => error.exit(),
     }
 }
 

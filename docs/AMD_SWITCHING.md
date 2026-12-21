@@ -95,7 +95,7 @@ Nothing here is physically verified. "Accepted" means a trial is possible if eve
 | Linked GPUs (XGMI) or virtual functions in use | Refused |
 | Desktops other than KDE Plasma on Wayland | Refused |
 
-Some older cards have no on-card bridge, so DynamicGPU cannot tell whether they are integrated. It then asks: `dynamicgpu roles confirm --host <address> --primary <address>`.
+Some older cards have no on-card bridge, so DynamicGPU cannot tell whether they are integrated. On first launch, `sudo ./dynamicgpu` then asks which GPU moves to the VM.
 
 ## Simulation results
 

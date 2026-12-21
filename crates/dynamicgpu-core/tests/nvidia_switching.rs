@@ -743,6 +743,7 @@ fn changed_software_can_be_verified_again_in_a_trial() {
             trial,
             check_only: false,
             echo: false,
+            authorized_gpu: None,
         };
         let report = switch(&mut sim, &request);
         match trial {

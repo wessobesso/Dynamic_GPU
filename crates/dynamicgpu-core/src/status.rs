@@ -78,7 +78,7 @@ pub fn read(root: &SystemRoot, state_dir: &Path) -> Result<Status> {
     let saved = RoleStore::new(state_dir).load().unwrap_or_else(|e| {
         problem = true;
         advice.push(format!(
-            "The saved GPU roles cannot be read ({e}). Confirm them again: sudo dynamicgpu roles confirm"
+            "The saved GPU roles cannot be read ({e}). Start DynamicGPU to confirm them again: sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu"
         ));
         None
     });
@@ -101,7 +101,7 @@ pub fn read(root: &SystemRoot, state_dir: &Path) -> Result<Status> {
             advice.push(why.clone());
         }
         None if advice.is_empty() => {
-            advice.push("Confirm the GPU roles: sudo dynamicgpu roles confirm".into());
+            advice.push("Start DynamicGPU to confirm the GPU roles: sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu".into());
         }
         _ => {}
     }

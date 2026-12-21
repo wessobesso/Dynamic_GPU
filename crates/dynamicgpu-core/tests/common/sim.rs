@@ -321,6 +321,7 @@ impl Sim {
             trial,
             check_only,
             echo: false,
+            authorized_gpu: None,
         };
         switch(self, &request)
     }

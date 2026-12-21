@@ -20,6 +20,7 @@ pub mod platform;
 pub mod report;
 pub mod requirements;
 pub mod reset;
+pub mod role_setup;
 pub mod roles;
 pub mod selection;
 pub mod setup;

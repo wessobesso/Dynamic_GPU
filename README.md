@@ -31,7 +31,13 @@ target/release/dynamicgpu setup       # what is missing
 
 These commands only read. Building from source needs `rust` (or `rustup`) and `gcc`; an installed package does not. See the [requirements](docs/INSTALL.md#requirements), then continue with [installation and configuration](docs/INSTALL.md).
 
-For a simple menu, run `./dynamicgpu` in the project folder. See [the menu](docs/USAGE.md#menu).
+To start, run this in the project folder:
+
+```bash
+sudo ./dynamicgpu
+```
+
+With the installed package, run `sudo dynamicgpu menu` instead. On first launch it checks what is missing and asks you to confirm which GPU stays with Linux and which one moves to the VM; then the menu opens. DynamicGPU is never compiled as root, so if there is no build yet, run `./dynamicgpu` once without `sudo` to build it. See [the menu](docs/USAGE.md#menu).
 
 ## Limits
 
@@ -47,6 +53,7 @@ For a simple menu, run `./dynamicgpu` in the project folder. See [the menu](docs
 | --- | --- |
 | [INSTALL](docs/INSTALL.md) | Requirements, setup, removal, hardware test build |
 | [USAGE](docs/USAGE.md) | Commands, refusals, troubleshooting, safety |
+| [INTEGRATION](docs/INTEGRATION.md) | Switching from another application: `--json --authorize`, response, exit codes |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Design, safety rules and roadmap |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | Hardware combinations and physical tests |
 | [VERIFICATION](docs/VERIFICATION.md) | What has been proven on real hardware |

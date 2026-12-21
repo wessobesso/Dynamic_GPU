@@ -2,7 +2,7 @@
 //!
 //! Only a build with the `physical-switching` feature can change a device.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -11,11 +11,13 @@ use dynamicgpu_core::capture;
 use dynamicgpu_core::discovery::SystemRoot;
 use dynamicgpu_core::hardware::{self, Gpu, GpuKind, Inventory, Relation};
 use dynamicgpu_core::live::LiveSystem;
-use dynamicgpu_core::roles::{self, RoleStore, Roles, SavedRoles, Suggestion, DEFAULT_STATE_DIR};
+use dynamicgpu_core::role_setup::{self, Confirmation};
+use dynamicgpu_core::roles::{self, RoleStore, Suggestion, DEFAULT_STATE_DIR};
 use dynamicgpu_core::selection::{self, Part, Registry, Selection, Status};
 use dynamicgpu_core::shared::record::{Position, StateStore};
 use dynamicgpu_core::sleep;
 use dynamicgpu_core::status::{self, Owner, Role};
+use dynamicgpu_core::switching::automation::{self, Permit, Response};
 use dynamicgpu_core::switching::{switch, Direction, Outcome, Request};
 
 #[derive(Subcommand, Debug)]
@@ -170,19 +172,21 @@ pub fn cmd_roles(command: Option<RolesCommand>, state_dir: &Path) -> Result<()> 
     match command.unwrap_or(RolesCommand::Show) {
         RolesCommand::Show => show_roles(&inventory, &store),
         RolesCommand::Forget => {
-            may_change_roles(state_dir)?;
-            let _lock = match store.path().exists() {
-                true => Some(lock_roles(state_dir)?),
-                false => None,
+            let root = SystemRoot::live();
+            role_setup::may_change(&root, state_dir).map_err(anyhow::Error::msg)?;
+            let forgotten = match store.path().exists() {
+                true => role_setup::forget(&root, state_dir).map_err(anyhow::Error::msg)?,
+                false => false,
             };
-            match store.forget()? {
+            match forgotten {
                 true => println!("The saved GPU roles were deleted."),
                 false => println!("No roles were saved."),
             }
             Ok(())
         }
         RolesCommand::Confirm { host, primary } => {
-            may_change_roles(state_dir)?;
+            let root = SystemRoot::live();
+            role_setup::may_change(&root, state_dir).map_err(anyhow::Error::msg)?;
             let roles = match host.zip(primary) {
                 Some((host, primary)) => roles::choose(&inventory, &host, &primary)?,
                 None => match roles::suggest(&inventory) {
@@ -196,35 +200,14 @@ pub fn cmd_roles(command: Option<RolesCommand>, state_dir: &Path) -> Result<()> 
                     Suggestion::Unsupported { reason } => bail!(reason),
                 },
             };
-            confirm_roles(roles, &store, state_dir)
+            let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+            let mut out = stdout.lock();
+            role_setup::write_roles(&mut out, roles)?;
+            match role_setup::confirm(&root, state_dir, roles, &mut stdin.lock(), &mut out)? {
+                Confirmation::Saved(_) | Confirmation::Declined => Ok(()),
+                Confirmation::Failed(why) => bail!(why),
+            }
         }
-    }
-}
-
-/// The way back needs the roles the GPU left with.
-fn may_change_roles(state_dir: &Path) -> Result<()> {
-    let store = StateStore::new(state_dir);
-    if store.busy() {
-        bail!("A switch is running right now.");
-    }
-    gpu_is_home(&store)
-}
-
-/// A switch may have started while a question was waiting for its answer.
-fn lock_roles(state_dir: &Path) -> Result<std::fs::File> {
-    let store = StateStore::new(state_dir);
-    let lock = store
-        .lock()
-        .context("the roles could not be changed; the default location needs root")?;
-    gpu_is_home(&store)?;
-    Ok(lock)
-}
-
-fn gpu_is_home(store: &StateStore) -> Result<()> {
-    match store.load(&SystemRoot::live())?.map(|s| s.position) {
-        None | Some(Position::Host) => Ok(()),
-        Some(Position::Vm) => bail!("The GPU is on the VM side. Return it to Linux first."),
-        Some(_) => bail!("The last switch did not finish. See: dynamicgpu status"),
     }
 }
 
@@ -345,7 +328,7 @@ fn show_roles(inventory: &Inventory, store: &RoleStore) -> Result<()> {
         Ok(Some(saved)) => match saved.resolve(inventory) {
             Ok(roles) => {
                 println!("Confirmed on {}:", saved.confirmed_at);
-                print_roles(roles);
+                role_setup::write_roles(&mut std::io::stdout(), roles)?;
                 return Ok(());
             }
             Err(reason) => println!("{reason}\n"),
@@ -356,7 +339,7 @@ fn show_roles(inventory: &Inventory, store: &RoleStore) -> Result<()> {
     match roles::suggest(inventory) {
         Suggestion::Suggested { roles, reason } => {
             println!("Suggested because {reason}:");
-            print_roles(roles);
+            role_setup::write_roles(&mut std::io::stdout(), roles)?;
             println!("\nTo accept: sudo dynamicgpu roles confirm");
         }
         Suggestion::Ambiguous { reason } => {
@@ -370,38 +353,6 @@ fn show_roles(inventory: &Inventory, store: &RoleStore) -> Result<()> {
         }
         Suggestion::Unsupported { reason } => println!("{reason}"),
     }
-    Ok(())
-}
-
-fn print_roles(roles: Roles<'_>) {
-    println!(
-        "  Host GPU:     {} at {} (keeps the Linux desktop)",
-        roles.host.name(),
-        roles.host.address()
-    );
-    println!(
-        "  Primary GPU:  {} at {} (moves to the VM)",
-        roles.primary.name(),
-        roles.primary.address()
-    );
-}
-
-fn confirm_roles(roles: Roles<'_>, store: &RoleStore, state_dir: &Path) -> Result<()> {
-    print_roles(roles);
-    print!("\nIs this correct? Type \"yes\" to save: ");
-    std::io::stdout().flush()?;
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
-    if answer.trim() != "yes" {
-        println!("Nothing was saved.");
-        return Ok(());
-    }
-    let _lock = lock_roles(state_dir)?;
-    let saved = SavedRoles::confirmed(roles, dynamicgpu_core::timestamp());
-    store
-        .save(&saved)
-        .context("the roles could not be saved; the default location needs root")?;
-    println!("Saved to {}.", store.path().display());
     Ok(())
 }
 
@@ -523,9 +474,89 @@ pub struct SwitchArgs {
     /// Use another location. Only for --check
     #[arg(long, default_value = DEFAULT_STATE_DIR)]
     state_dir: PathBuf,
+    /// For programs: never ask, and print one JSON object for every outcome
+    #[arg(long)]
+    pub json: bool,
+    /// With --json: allow the switch of this GPU without a terminal, as
+    /// <command>:<primary GPU address>, e.g. switch-to-vm:0000:01:00.0
+    #[arg(long, value_name = "AUTHORIZATION", requires = "json")]
+    authorize: Option<String>,
+}
+
+impl SwitchArgs {
+    fn trial(&self) -> bool {
+        #[cfg(feature = "physical-switching")]
+        return self.trial;
+        #[cfg(not(feature = "physical-switching"))]
+        false
+    }
+}
+
+/// The interface for programs: no questions, and only JSON on standard output.
+pub fn cmd_switch_json(direction: Direction, args: &SwitchArgs) -> ! {
+    // The response reports a panic itself; nothing else may reach the terminal.
+    std::panic::set_hook(Box::new(|_| {}));
+    let registry = Registry::current();
+    let request = Request {
+        direction,
+        registry: &registry,
+        state_dir: &args.state_dir,
+        trial: args.trial(),
+        check_only: args.check,
+        echo: false,
+        authorized_gpu: None,
+    };
+    let permit = automation::permit(direction, args.check, args.authorize.as_deref());
+    let response = match (&permit, args.check) {
+        // A refused permit, or a check: neither can change anything.
+        (Permit::Refused(..), _) | (_, true) => {
+            automation::run(&mut LiveSystem::read_only(), &request, &permit)
+        }
+        _ => change_json(&request, &permit),
+    };
+    println!("{}", response.to_json());
+    std::process::exit(response.exit_code);
+}
+
+#[cfg(not(feature = "physical-switching"))]
+fn change_json(request: &Request<'_>, permit: &Permit) -> Response {
+    Response::refused(
+        request.direction,
+        request.trial,
+        permit,
+        "not_available",
+        "This build cannot change devices: switching has only been tested in simulation.",
+    )
+}
+
+#[cfg(feature = "physical-switching")]
+fn change_json(request: &Request<'_>, permit: &Permit) -> Response {
+    // The lock lives there, so another location could allow two switches at once.
+    if request.state_dir != Path::new(DEFAULT_STATE_DIR) {
+        return Response::usage(
+            request.direction,
+            "--state-dir can only be used with --check.",
+        );
+    }
+    let _awake = match StayAwake::start() {
+        Ok(awake) => awake,
+        Err(e) => {
+            return Response::refused(
+                request.direction,
+                request.trial,
+                permit,
+                "system",
+                e.to_string(),
+            )
+        }
+    };
+    automation::run(&mut LiveSystem::physical(), request, permit)
 }
 
 pub fn cmd_switch(direction: Direction, args: &SwitchArgs) -> Result<()> {
+    if args.json {
+        cmd_switch_json(direction, args);
+    }
     let request = Request {
         direction,
         registry: &Registry::current(),
@@ -536,6 +567,7 @@ pub fn cmd_switch(direction: Direction, args: &SwitchArgs) -> Result<()> {
         trial: false,
         check_only: args.check,
         echo: true,
+        authorized_gpu: None,
     };
     let report = if args.check {
         switch(&mut LiveSystem::read_only(), &request)
@@ -579,7 +611,7 @@ fn change(request: &Request<'_>) -> Result<dynamicgpu_core::switching::Report> {
     print!("Type \"yes\" to continue: ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
+    std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut answer)?;
     if answer.trim() != "yes" {
         bail!("Nothing was changed.");
     }

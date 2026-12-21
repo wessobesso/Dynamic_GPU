@@ -52,7 +52,7 @@ fn age(path: &Path, seconds_ago: u64) {
 }
 
 fn fake_program(mode: &str) -> String {
-    format!("#!/bin/sh\ncase \"$1\" in --version) echo \"dynamicgpu 0.1.0 ({mode} build)\" ;; *) echo \"STARTED $0 $*\" ;; esac\n")
+    format!("#!/bin/sh\ncase \"$1\" in --version) echo \"dynamicgpu 0.1.0 ({mode} build)\" ;; *) echo \"STARTED $0 $* [launcher: ${{DYNAMICGPU_LAUNCHER-unset}}]\" ;; esac\n")
 }
 
 impl Folder {
@@ -227,6 +227,34 @@ fn an_up_to_date_build_starts_without_building() {
     }
 }
 
+/// The menu's first-launch screen tells the user to start it again with
+/// sudo, as they started it, if saving the GPU roles needs root.
+#[test]
+fn the_menu_learns_how_it_was_started() {
+    let launcher =
+        |folder: &Folder| format!("[launcher: {}]", folder.dir.join("dynamicgpu").display());
+    {
+        let folder = Folder::new(&["cargo", "cc"]);
+        folder.build("normal", 0);
+        let run = folder.run("");
+        assert!(
+            started(&run) && run.out.contains(&launcher(&folder)),
+            "{}",
+            run.out
+        );
+    }
+    // One folder at a time: each holds the lock that keeps tests apart.
+    let folder = Folder::new(&[]);
+    write(
+        &folder.dir.join("usr-bin-dynamicgpu"),
+        &fake_program("normal"),
+        0o755,
+    );
+    let run = folder.run("");
+    assert!(run.out.contains("usr-bin-dynamicgpu menu"), "{}", run.out);
+    assert!(run.out.contains(&launcher(&folder)), "{}", run.out);
+}
+
 #[test]
 fn an_old_normal_build_is_rebuilt_once_as_a_normal_build() {
     let folder = Folder::new(&["cargo", "cc"]);
@@ -259,13 +287,45 @@ fn a_hardware_test_build_is_never_rebuilt_or_replaced() {
     }
 }
 
+/// Without root the menu can only look, and the launcher says so first.
+#[test]
+fn without_sudo_the_launcher_explains_what_needs_root() {
+    let mut folder = Folder::new(&["cargo", "cc"]);
+    folder.build("normal", 0);
+    let run = folder.run("");
+    assert!(started(&run), "{}", run.out);
+    let hint = format!(
+        "Confirming the GPU roles and switching need root: sudo {}",
+        folder.dir.join("dynamicgpu").display()
+    );
+    assert!(
+        run.out.contains("started without sudo") && run.out.contains(&hint),
+        "{}",
+        run.out
+    );
+    folder.uid = 0;
+    let run = folder.run("");
+    assert!(
+        started(&run) && !run.out.contains("without sudo"),
+        "{}",
+        run.out
+    );
+}
+
 #[test]
 fn root_never_builds() {
     let mut folder = Folder::new(&["cargo", "cc"]);
     folder.uid = 0;
     let run = folder.run("");
     assert_eq!(run.code, 1);
-    assert!(run.out.contains("Run it once without sudo"), "{}", run.out);
+    assert!(run.out.contains("never compiled as root"), "{}", run.out);
+    let launcher = folder.dir.join("dynamicgpu");
+    for line in [
+        format!("Build it once without sudo:  {}", launcher.display()),
+        format!("Then start it again with:    sudo {}", launcher.display()),
+    ] {
+        assert!(run.out.contains(&line), "{}", run.out);
+    }
     folder.build("normal", 7200);
     let run = folder.run("");
     assert!(

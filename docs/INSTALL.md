@@ -14,7 +14,7 @@ Normal builds can check a computer but cannot move a GPU. [Hardware tests](#hard
 | Desktop | KDE Plasma on Wayland, with PipeWire and WirePlumber |
 | System | systemd as the init system, which every Arch-based system has |
 
-The first launch of `./dynamicgpu` checks all of this and helps with what is missing; see [the menu](USAGE.md#menu).
+The first launch of `sudo ./dynamicgpu` checks all of this and helps with what is missing; see [the menu](USAGE.md#menu).
 
 | Package | Needed for | Installed by the first launch? |
 | --- | --- | --- |
@@ -40,7 +40,9 @@ makepkg -si
 
 `makepkg` builds from source, so it needs `cargo` (from `rust`, or from `rustup`) and `gcc` (from `base-devel`) once. The package file it makes, `dynamicgpu-*.pkg.tar.zst`, installs on another computer with `sudo pacman -U` and needs no build tools there.
 
-To try it without installing, run `./dynamicgpu` in the project folder. It builds the program from source and opens the menu.
+Then start it with `sudo dynamicgpu menu`.
+
+To try it without installing, run `sudo ./dynamicgpu` in the project folder. DynamicGPU is never compiled as root, so the first time, run `./dynamicgpu` once without `sudo`: it builds the program from source, then start it again with `sudo`.
 
 ### When pacman fails
 
@@ -59,7 +61,7 @@ Updating only the lists (`pacman -Sy`) and then installing can leave a partly up
 ## Configure
 
 1. **See what was found:** `dynamicgpu discover`
-2. **Confirm which GPU moves:** `sudo dynamicgpu roles confirm`
+2. **Confirm which GPU moves:** start `sudo ./dynamicgpu` (or `sudo dynamicgpu menu` with the package). The first launch asks for it
 3. **See what is missing:** `dynamicgpu setup`
 4. **Read the files DynamicGPU would add:** `dynamicgpu setup show`
 5. **Add them:** `sudo dynamicgpu setup install`, then restart the computer
@@ -173,7 +175,7 @@ sudo target/release/dynamicgpu switch-to-vm --trial
 sudo target/release/dynamicgpu switch-to-host --trial
 ```
 
-The menu works with the test build too: `sudo ./dynamicgpu`. Under `sudo` the launcher does not build, so it uses the test build. Without `sudo` it builds a normal build, which replaces the test build.
+The menu works with the test build too: `sudo ./dynamicgpu`. The launcher never rebuilds or replaces a test build, with or without `sudo`; it says so if the build is older than the code.
 
 Install the package as well: libvirt needs it for its check. The package is a normal build and works together with the test build.
 
