@@ -20,24 +20,55 @@ The program in this repository has never moved a real GPU. Normal builds can che
 
 The computer and the host GPU can be from any of these vendors, in any mix except two NVIDIA GPUs.
 
-## Start
+## Start DynamicGPU
+
+### Running from the project folder
+
+Open a terminal in the `DynamicGPU` folder.
+
+**First launch:**
 
 ```bash
-cargo build --release
-target/release/dynamicgpu discover    # what was found
-target/release/dynamicgpu check       # what fits, and what blocks switching
-target/release/dynamicgpu setup       # what is missing
+./dynamicgpu
 ```
 
-These commands only read. Building from source needs `rust` (or `rustup`) and `gcc`; an installed package does not. See the [requirements](docs/INSTALL.md#requirements), then continue with [installation and configuration](docs/INSTALL.md).
+This builds DynamicGPU if it hasn't been built yet. Building as your normal user is intentional: DynamicGPU never compiles code with root privileges.
 
-To start, run this in the project folder:
+Once the build finishes, launch it with root permissions:
 
 ```bash
 sudo ./dynamicgpu
 ```
 
-With the installed package, run `sudo dynamicgpu menu` instead. On first launch it checks what is missing and asks you to confirm which GPU stays with Linux and which one moves to the VM; then the menu opens. DynamicGPU is never compiled as root, so if there is no build yet, run `./dynamicgpu` once without `sudo` to build it. See [the menu](docs/USAGE.md#menu).
+**Future launches:**
+
+```bash
+sudo ./dynamicgpu
+```
+
+You no longer need to run the build command separately unless the executable needs rebuilding.
+
+If the executable needs rebuilding, run `./dynamicgpu` without sudo first, then launch again using `sudo ./dynamicgpu`.
+
+### Running an installed package
+
+If you installed DynamicGPU through the Arch package manager, run:
+
+```bash
+sudo dynamicgpu menu
+```
+
+No Rust or GCC toolchain is needed when using the installed package.
+
+### First-launch setup
+
+On first launch, DynamicGPU detects your GPUs and suggests which one should remain with Linux and which one should be assigned to the VM.
+
+Review the suggestions and explicitly confirm that they are correct. No GPU is switched during this confirmation.
+
+Once confirmed, the main menu opens.
+
+For requirements and troubleshooting, see [Installation](docs/INSTALL.md) and [Menu usage](docs/USAGE.md).
 
 ## Limits
 
