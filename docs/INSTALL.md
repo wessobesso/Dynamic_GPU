@@ -83,18 +83,13 @@ The installer never replaces a file it did not write. If something else already 
 
 ### Programs on the primary GPU
 
-Programs started from the desktop now use the host GPU. While Linux has the primary GPU, one program can be moved to it:
+Programs started from the desktop now use the host GPU. While Linux has an NVIDIA primary GPU, one program can be started on it:
 
 ```bash
-# NVIDIA
-env -u VK_DRIVER_FILES -u __EGL_VENDOR_LIBRARY_FILENAMES \
-    __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia program
-
-# AMD or Intel
-env -u VK_DRIVER_FILES -u __EGL_VENDOR_LIBRARY_FILENAMES DRI_PRIME=1 program
+dynamicgpu run -- program [arguments]
 ```
 
-Close such programs before switching. DynamicGPU refuses while any are running.
+A switch to the VM is refused while such programs, or anything they started, are running. AMD and Intel primary GPUs are not supported by `run` yet. See [OFFLOAD.md](OFFLOAD.md).
 
 ## Things DynamicGPU explains but never changes
 

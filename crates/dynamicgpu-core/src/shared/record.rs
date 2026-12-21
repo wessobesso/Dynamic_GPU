@@ -88,6 +88,25 @@ impl StateStore {
         Ok(file)
     }
 
+    /// Held until dropped: no switch is running, and none can start meanwhile.
+    /// Needs only read access, so any user can take it. `None` if no switch
+    /// has ever run.
+    pub fn hold_shared(&self) -> Result<Option<File>> {
+        let path = self.dir.join("lock");
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::io(&path, e)),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(Error::Message(
+                "A switch is running right now. Wait for it to finish.".into(),
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(Error::io(&path, e)),
+        }
+    }
+
     /// True while another DynamicGPU process is switching. Creates nothing.
     pub fn busy(&self) -> bool {
         File::open(self.dir.join("lock"))

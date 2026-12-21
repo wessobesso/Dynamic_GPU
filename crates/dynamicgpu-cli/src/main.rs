@@ -1,6 +1,7 @@
 mod hardware_cli;
 mod menu_cli;
 mod reset_cli;
+mod run_cli;
 mod setup_cli;
 
 use std::fs;
@@ -91,6 +92,11 @@ enum Commands {
     SwitchToVm(hardware_cli::SwitchArgs),
     /// Return the primary GPU to Linux (normal builds can only check)
     SwitchToHost(hardware_cli::SwitchArgs),
+    /// Start one program on the primary GPU while Linux has it
+    #[command(after_help = "Example: dynamicgpu run -- vkcube\n\n\
+        Run it as yourself, not with sudo. Exit codes: the program's own, or 125 if\n\
+        DynamicGPU refused, 126 if the program could not run, 127 if it was not found.")]
+    Run(run_cli::RunArgs),
     /// Show whether sleep is blocked, or repair the block by hand
     Sleep {
         #[command(subcommand)]
@@ -154,6 +160,7 @@ fn main() -> Result<()> {
         Commands::Setup { command, state_dir } => setup_cli::cmd_setup(command, &state_dir),
         Commands::SwitchToVm(args) => hardware_cli::cmd_switch(Direction::ToVm, &args),
         Commands::SwitchToHost(args) => hardware_cli::cmd_switch(Direction::ToHost, &args),
+        Commands::Run(args) => run_cli::cmd_run(args),
         Commands::Sleep { command, state_dir } => hardware_cli::cmd_sleep(command, &state_dir),
         Commands::Logs { list, state } => hardware_cli::cmd_logs(list, &state.state_dir),
         Commands::Capture {

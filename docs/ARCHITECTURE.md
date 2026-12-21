@@ -17,6 +17,7 @@ DynamicGPU: detect → select → check → run → confirm
 ├─ platform/     intel, amd            Is the computer ready?
 ├─ host/         intel, amd, nvidia    Keep the desktop on this GPU
 ├─ switching/    nvidia, amd, intel    Move this GPU to the VM and back
+├─ offload/      nvidia                Start one program on this GPU while Linux has it
 └─ shared/       Operations that are truly identical
 ```
 
@@ -30,6 +31,7 @@ These are Rust modules in `dynamicgpu-core`. There is no plugin system. All of t
 | **Platform** | IOMMU and firmware readiness, with advice for fixing it | Switching |
 | **Host GPU** | Keeping the desktop on the host GPU and confirming its health | The primary GPU |
 | **Switching** | Release, handover, reset policy, return, health check and recovery | Choosing the device |
+| **Offload** | The settings that send one program's rendering to the primary GPU, per vendor ([OFFLOAD.md](OFFLOAD.md)) | Checks, lock and tracking, which are shared |
 | **Shared** | Small operations called by the parts above | Deciding the order of steps |
 
 The three implementation types are selected independently. There is never one implementation per full CPU and GPU combination.
@@ -93,6 +95,7 @@ Shared code is limited to operations that are genuinely identical:
 
 - reading PCI, IOMMU, driver and display information
 - finding processes that use a device
+- finding programs started with `dynamicgpu run`, by the mark they inherit
 - attaching and detaching one device, with stuck-driver protection
 - saving and restoring original state
 - resetting one detached device, once the vendor module has approved the method
@@ -108,6 +111,7 @@ These apply to every implementation and cannot be overridden by one:
 - Only the confirmed primary GPU and its approved related devices can be changed.
 - Refuse if the device group contains unrelated hardware.
 - Refuse if the GPU is in use, or if that cannot be determined.
+- Refuse to move the GPU to the VM while programs started with `dynamicgpu run` are running.
 - Run one switch at a time.
 - Block sleep before the first change, and until the GPU's return to Linux is verified. The block must outlive a crash.
 - Confirm the result independently of the implementation.

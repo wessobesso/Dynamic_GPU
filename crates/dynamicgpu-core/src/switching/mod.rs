@@ -20,7 +20,9 @@ use crate::host::{amd::AMD, intel::INTEL, nvidia::NVIDIA, plasma::PlasmaHost, Ho
 use crate::platform;
 use crate::roles::{RoleStore, Roles};
 use crate::selection::{select, Part, Registry, Selection, Status};
-use crate::shared::checks::{expect_unused, load_vfio, no_vm_running, LogMark};
+use crate::shared::checks::{
+    expect_unused, load_vfio, no_started_programs, no_vm_running, LogMark,
+};
 use crate::shared::device::{DeviceGroup, Step, Stop};
 use crate::shared::record::{boot_id, Position, Run, StateStore};
 use crate::shared::system::System;
@@ -261,8 +263,13 @@ fn attempt(
                 }
                 true => {}
             }
-            DeviceGroup::approve(&root, roles.primary)
-                .map_err(|stop| (Cause::Preflight, explain(stop)))?
+            let devices = DeviceGroup::approve(&root, roles.primary)
+                .map_err(|stop| (Cause::Preflight, explain(stop)))?;
+            // A real switch holds the lock here, so `dynamicgpu run` cannot
+            // start another program until it is over.
+            no_started_programs(&root, &devices)
+                .map_err(|stop| (Cause::Preflight, explain(stop)))?;
+            devices
         }
         (Direction::ToHost, Some(record)) => {
             match record.position {

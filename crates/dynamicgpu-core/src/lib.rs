@@ -8,6 +8,7 @@
 //! apply. They never change a device.
 //!
 //! `switching` moves the primary GPU, using `platform`, `host` and `shared`.
+//! `offload` starts one program on the primary GPU while Linux has it.
 
 pub mod capture;
 pub mod discovery;
@@ -16,6 +17,7 @@ pub mod hardware;
 pub mod host;
 pub mod live;
 pub mod menu;
+pub mod offload;
 pub mod platform;
 pub mod report;
 pub mod requirements;

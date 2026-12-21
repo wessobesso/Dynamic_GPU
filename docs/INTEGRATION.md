@@ -122,7 +122,7 @@ A `completed` result whose record does not show the requested side (`vm` or `hos
 | `not_available` | No implementation exists, or this build cannot change devices |
 | `wrong_position` | The GPU is already there, or DynamicGPU did not move it |
 | `unfinished` | An earlier switch was interrupted or did not finish cleanly |
-| `preflight` | A check before the first change failed, for example a program using the GPU or a running VM |
+| `preflight` | A check before the first change failed, for example a program using the GPU, a program started with `dynamicgpu run`, or a running VM |
 | `system` | DynamicGPU could not read or save what it needs, or could not keep the computer awake |
 | `switch_failed` | The switch failed after it had started; see `rollback` |
 | `driver_stuck` | A kernel write did not return |
@@ -250,4 +250,5 @@ Rules:
 - `switch-to-vm` and `switch-to-host` without `--json` ask for `yes` and print text, as before.
 - `--check` and `--trial` behave the same with and without `--json`.
 - The menu, `status --json`, `check --json`, and `discover --json` are unchanged.
+- `status --json` has one added field, `started`: `programs` (each with `pid` and `name`) lists the programs started on the primary GPU with `dynamicgpu run`, and `complete` says whether every process could be inspected. See [OFFLOAD.md](OFFLOAD.md).
 - Hardware detection, role selection, and the NVIDIA, AMD and Intel switching modules are unchanged. The switching engine now also records, for both modes, whether the switch started, what the verification and rollback found, and a cause for each refusal.

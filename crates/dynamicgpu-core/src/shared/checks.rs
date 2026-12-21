@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::Read;
 
 use super::device::{driver_of, fail, file, refuse, DeviceGroup, Moved, Step, Stop};
+use super::programs;
 use super::record::Run;
 use super::system::Query;
 use crate::discovery::{sysfs, SystemRoot};
@@ -86,6 +87,29 @@ pub fn expect_unused(root: &SystemRoot, devices: &DeviceGroup) -> Step {
         return fail(
             "Some processes could not be inspected, so the GPU may be in use. Root is needed.",
         );
+    }
+    Ok(())
+}
+
+/// Programs started on the GPU with `dynamicgpu run` must have exited, also
+/// those that have not opened it yet. [`expect_unused`] catches the rest.
+pub fn no_started_programs(root: &SystemRoot, devices: &DeviceGroup) -> Step {
+    let search = programs::started_on(root, devices.gpu.address());
+    if !search.programs.is_empty() {
+        return refuse(format!(
+            "Programs started with dynamicgpu run are still running: {}. Close them first.",
+            search.names()
+        ));
+    }
+    if !search.complete {
+        let which = match search.uninspected.is_empty() {
+            // Only a hidden process list leaves nothing to name.
+            true => String::new(),
+            false => format!(" ({})", programs::list(&search.uninspected)),
+        };
+        return refuse(format!(
+            "Some processes could not be inspected{which}, so programs started with dynamicgpu run may still be running. Root is needed."
+        ));
     }
     Ok(())
 }

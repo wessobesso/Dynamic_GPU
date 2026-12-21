@@ -3,5 +3,6 @@
 
 pub mod checks;
 pub mod device;
+pub mod programs;
 pub mod record;
 pub mod system;

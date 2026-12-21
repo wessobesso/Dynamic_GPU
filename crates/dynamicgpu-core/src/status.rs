@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::hardware::{self, Gpu, GpuUser, Relation};
 use crate::roles::RoleStore;
 use crate::shared::device::VFIO;
+use crate::shared::programs::{self, Search};
 use crate::shared::record::{Position, StateStore};
 use crate::sleep;
 
@@ -66,6 +67,8 @@ pub struct Status {
     pub problem: bool,
     pub advice: Vec<String>,
     pub last_log: Option<PathBuf>,
+    /// Programs started on the primary GPU with `dynamicgpu run`.
+    pub started: Search,
 }
 
 pub fn read(root: &SystemRoot, state_dir: &Path) -> Result<Status> {
@@ -105,6 +108,11 @@ pub fn read(root: &SystemRoot, state_dir: &Path) -> Result<Status> {
         }
         _ => {}
     }
+
+    let started = match &roles {
+        Some(Ok(r)) => programs::started_on(root, r.primary.address()),
+        _ => Search::default(),
+    };
 
     let record = store.load(root).unwrap_or_else(|e| {
         problem = true;
@@ -190,6 +198,7 @@ pub fn read(root: &SystemRoot, state_dir: &Path) -> Result<Status> {
         problem,
         advice,
         last_log: store.logs().pop(),
+        started,
     })
 }
 

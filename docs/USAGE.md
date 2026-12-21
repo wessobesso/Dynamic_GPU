@@ -17,6 +17,7 @@
 | `switch-to-vm --check`, `switch-to-host --check` | Run every check for a real switch | No |
 | `switch-to-vm`, `switch-to-host` | Switch | Refused in normal builds |
 | `switch-to-vm --json --authorize …`, `switch-to-host --json --authorize …` | Switch without questions, for programs; see [INTEGRATION.md](INTEGRATION.md) | Refused in normal builds |
+| `run -- program [arguments]` | Start one program on the primary GPU while Linux has it; see [OFFLOAD.md](OFFLOAD.md) | No |
 | `sleep` | Show whether sleep is blocked, and why | No |
 | `sleep block` | Put a missing sleep block back | One file in `/run` |
 | `sleep allow` | Remove a leftover block. Refused unless the GPU is verifiably with Linux | One file in `/run` |
@@ -127,6 +128,7 @@ A refusal means that nothing was changed.
 | Message | What to do |
 | --- | --- |
 | The GPU is in use by ... | Close that program |
+| Programs started with dynamicgpu run are still running | Close them; `sudo dynamicgpu status` lists them |
 | Some processes could not be inspected | Use `sudo` |
 | The GPU roles have not been confirmed | Start `sudo ./dynamicgpu` again; it asks for them |
 | The saved GPU is missing or has moved | A card changed slots. Confirm the roles again |

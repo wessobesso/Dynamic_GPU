@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dynamicgpu_core::capture::Fixture;
@@ -324,6 +324,11 @@ impl Sim {
             authorized_gpu: None,
         };
         switch(self, &request)
+    }
+
+    /// Where DynamicGPU keeps its roles, record and lock on this computer.
+    pub fn state_dir(&self) -> &Path {
+        &self.state
     }
 
     pub fn saved_position(&self) -> Option<String> {

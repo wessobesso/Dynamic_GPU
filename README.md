@@ -84,6 +84,7 @@ For requirements and troubleshooting, see [Installation](docs/INSTALL.md) and [M
 | --- | --- |
 | [INSTALL](docs/INSTALL.md) | Requirements, setup, removal, hardware test build |
 | [USAGE](docs/USAGE.md) | Commands, refusals, troubleshooting, safety |
+| [OFFLOAD](docs/OFFLOAD.md) | Starting one program on the primary GPU: `dynamicgpu run` |
 | [INTEGRATION](docs/INTEGRATION.md) | Switching from another application: `--json --authorize`, response, exit codes |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Design, safety rules and roadmap |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | Hardware combinations and physical tests |

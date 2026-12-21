@@ -36,6 +36,27 @@ Package versions were read on 2026-12-20.
 
 Benchmark scores are not recorded; performance regression testing is out of scope at this stage.
 
+## Programs on the primary GPU
+
+On 2026-12-21, `dynamicgpu run` (a debug build of the normal build) ran on the reference laptop: KDE Plasma on Wayland, NVIDIA driver 620.85.02, Mesa 26.3.2. The GPU was with Linux, and the desktop file from `host/r0/` was active. Each program ran once with `dynamicgpu run` and once started the ordinary way. While it rendered, `nvidia-smi` was sampled every second for 4 seconds, and `nvidia-smi pmon` and the program's open device files were read.
+
+| Program | With `dynamicgpu run` | Started the ordinary way |
+| --- | --- | --- |
+| GravityMark 1.89, Vulkan, 1280×720 | Device `NVIDIA GeForce RTX 5060 Laptop GPU`; NVIDIA 97–98 %, about 50 W; `pmon` C+G, sm 97 | Device `Intel(R) Graphics (ARL)`; NVIDIA 0 %, 4.6 W |
+| GravityMark 1.89, OpenGL, 1280×720 | `NVIDIA GeForce RTX 5060 Laptop GPU/PCIe/SSE2`; NVIDIA 100 %, about 50 W; `pmon` C+G, sm 98 | Not repeated |
+| FurMark 2.11.0.4, `furmark-gl`, 1280×720, 18 s | Renderer `NVIDIA GeForce RTX 5060 Laptop GPU/PCIe/SSE2`; 167 FPS average; NVIDIA 100 %, about 50 W; `pmon` G, sm 98; render node `renderD129` | Renderer `Mesa Intel(R) Graphics (ARL)`; 44 FPS average; NVIDIA 0 %; render node `renderD128` |
+| `eglgears_wayland` (EGL on Wayland) | Opened `renderD129` and `/dev/nvidia0`; listed by `pmon` as a G process | Opened only `renderD128` |
+| `vulkaninfo --summary` | NVIDIA is GPU0, Intel GPU1, llvmpipe GPU2; `VK_LAYER_NV_optimus` active | Intel only |
+
+Also confirmed on the same machine:
+
+- The program receives the settings in [OFFLOAD.md](OFFLOAD.md). `KWIN_DRM_DEVICES` and `KWIN_RENDER_NODES` are passed on unchanged, and the desktop's own environment is not changed.
+- Arguments with spaces, empty arguments and leading dashes arrive unchanged. `sh -c 'exit 7'` returns 7. A missing program returns 127.
+- `dynamicgpu status` listed a started `sh` and both of its children, but not an unrelated `sleep`. After the parent was killed with SIGKILL, the two children were still listed. Once they had gone, nothing was listed.
+- While another process held DynamicGPU's lock exclusively, `run` refused with exit code 125. The program started by `run` could take the lock exclusively, so the lock is released when the program starts.
+
+**Not verified on hardware:** that a real `switch-to-vm` is refused while a started program runs. That needs a hardware test build and root. It has passed simulated tests only (`crates/dynamicgpu-core/tests/offload.rs`). AMD and Intel primary GPUs are refused by `run`.
+
 ## Read-only discovery
 
 On 2026-12-20, `dynamicgpu discover`, `roles` and `check` ran on the reference machine. They identified both GPUs, the audio function, IOMMU group 12, the active screen and the correct implementations. A system-call trace showed no writes to the system and no GPU device opened.
@@ -63,7 +84,7 @@ One earlier attempt, on 2026-12-18 at 10:38, stopped at its precheck with `EXIT=
 
 - An external monitor wired to the NVIDIA GPU.
 - Suspend and resume after the GPU has returned.
-- A switch requested while a host application is using the NVIDIA GPU.
+- A switch requested while a host application is using the NVIDIA GPU, either one started with `dynamicgpu run` or one that only opened the GPU's device files.
 - The Rust switching code. It has passed simulated tests only; see [NVIDIA_SWITCHING.md](NVIDIA_SWITCHING.md). The verified path is the scripts in `reports/r0/`.
 - `dynamicgpu setup install` and `setup remove`. They have only run in simulation.
 - Sleep protection. The rules come from the source of systemd 262, the version on this laptop, but the real system has never been asked to sleep while blocked.

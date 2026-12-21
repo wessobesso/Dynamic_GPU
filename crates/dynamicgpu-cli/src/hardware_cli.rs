@@ -249,6 +249,14 @@ fn print_status(s: &status::Status) {
                 println!("  In use:  not fully known; run as root to see every program");
             }
         }
+        if gpu.role == Role::Primary {
+            for program in &s.started.programs {
+                println!(
+                    "  Started: {} (PID {}), with dynamicgpu run",
+                    program.name, program.pid
+                );
+            }
+        }
         println!();
     }
     let recorded = match s.recorded {
