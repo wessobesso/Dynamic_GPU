@@ -1,5 +1,7 @@
 # Experiment plan: NVIDIA → VFIO → NVIDIA (host PCI only)
 
+> **Historical document (status updated 2026-12-20).** The switching it plans or gates has since been carried out and verified on this machine, including guest GPU use. See the [verification record](../../docs/VERIFICATION.md).
+
 **Date:** 2026-12-18  
 **Mode:** PLAN AND PREFLIGHT ONLY — **NOT EXECUTED**  
 **Prerequisite experiment:** Host-only NVIDIA → unbound → NVIDIA (executed 2026-12-18; both cycles returned to host drivers)  

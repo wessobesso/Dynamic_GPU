@@ -1,6 +1,5 @@
 //! Post-reset and current-state verification. Read-only.
 
-use std::fs;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +8,9 @@ use crate::discovery::{discover_nvidia, sysfs};
 use crate::error::Result;
 
 use super::discovery::snapshot_function;
-use super::{KernelLogScan, NvidiaSmiProcess, NvidiaSmiSnapshot, OperationCategory, PciFunctionSnapshot};
+use super::{
+    KernelLogScan, NvidiaSmiProcess, NvidiaSmiSnapshot, OperationCategory, PciFunctionSnapshot,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerificationReport {
@@ -67,23 +68,30 @@ pub fn verify_current_state(
         && nvidia_smi
             .pci_bus_id
             .as_deref()
-            .map(|id| id.to_ascii_lowercase().contains(&gpu_pci.to_ascii_lowercase())
-                || id.ends_with(&gpu_pci[5.min(gpu_pci.len())..])
-                || id.contains("02:00.0"))
+            .map(|id| {
+                id.to_ascii_lowercase()
+                    .contains(&gpu_pci.to_ascii_lowercase())
+                    || id.ends_with(&gpu_pci[5.min(gpu_pci.len())..])
+                    || id.contains("02:00.0")
+            })
             .unwrap_or(false);
-    let gsp_from_proc = nvidia
-        .gpus
-        .iter()
-        .any(|g| g.gpu_firmware.as_ref().map(|s| !s.is_empty()).unwrap_or(false));
+    let gsp_from_proc = nvidia.gpus.iter().any(|g| {
+        g.gpu_firmware
+            .as_ref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+    });
     let gsp_from_smi = nvidia_smi
         .gsp_firmware_version
         .as_ref()
         .map(|s| !s.is_empty() && s != "N/A")
         .unwrap_or(false);
-    let gsp_initialized = (gsp_from_proc || gsp_from_smi) && kernel_logs.gsp_init_failures.is_empty()
+    let gsp_initialized = (gsp_from_proc || gsp_from_smi)
+        && kernel_logs.gsp_init_failures.is_empty()
         && kernel_logs.wpr2_messages.is_empty();
     let gpu_memory_accessible = nvidia_smi.memory_total_mib.is_some();
-    let telemetry_readable = nvidia_smi.utilization_gpu.is_some() && nvidia_smi.temperature_c.is_some();
+    let telemetry_readable =
+        nvidia_smi.utilization_gpu.is_some() && nvidia_smi.temperature_c.is_some();
     let nvidia_driver_initialized = nvidia.module_loaded
         && nvidia_driver_bound
         && !nvidia.device_nodes_present.is_empty()
@@ -91,15 +99,12 @@ pub fn verify_current_state(
         && kernel_logs.gpu_init_errors.is_empty();
     let audio_bound = audio.driver.as_deref() == Some("snd_hda_intel") && audio.vendor.is_some();
 
-    let mut notes = Vec::new();
-    notes.push(
+    let notes = vec![
         "PCIe accessibility, NVIDIA initialization, GSP initialization, and GPU operational status are reported separately."
             .into(),
-    );
-    notes.push(
         "A working nvidia-smi does not prove that WPR2 was cleared. No public userspace interface on this host reports WPR2 state directly."
             .into(),
-    );
+    ];
 
     let overall_operational = pcie_device_accessible
         && nvidia_driver_initialized
@@ -256,7 +261,11 @@ fn parse_nvidia_smi_processes(text: &str) -> Vec<NvidiaSmiProcess> {
         for (i, p) in parts.iter().enumerate().skip(1) {
             if let Ok(v) = p.parse::<u32>() {
                 // skip tiny values that are GPU index already consumed; PID is usually > 1
-                if v > 1 || parts.get(i + 1).map(|t| t.contains('G') || t.contains('C')).unwrap_or(false)
+                if v > 1
+                    || parts
+                        .get(i + 1)
+                        .map(|t| t.contains('G') || t.contains('C'))
+                        .unwrap_or(false)
                 {
                     pid = Some(v);
                     pid_idx = i;
@@ -331,7 +340,8 @@ pub fn scan_kernel_logs(since: Option<&str>) -> KernelLogScan {
         {
             scan.gsp_init_failures.push(line.to_string());
         }
-        if lower.contains("firmware") && (lower.contains("fail") || lower.contains("error") || lower.contains("timeout"))
+        if lower.contains("firmware")
+            && (lower.contains("fail") || lower.contains("error") || lower.contains("timeout"))
         {
             scan.firmware_boot_failures.push(line.to_string());
         }
@@ -351,7 +361,8 @@ pub fn scan_kernel_logs(since: Option<&str>) -> KernelLogScan {
         {
             scan.pcie_config_failures.push(line.to_string());
         }
-        if lower.contains("nvrm") && (lower.contains("xid") || lower.contains("error") || lower.contains("failed"))
+        if lower.contains("nvrm")
+            && (lower.contains("xid") || lower.contains("error") || lower.contains("failed"))
         {
             scan.nvidia_rm_errors.push(line.to_string());
         }
@@ -381,9 +392,6 @@ fn read_kernel_log(since: Option<&str>) -> std::result::Result<(String, String),
             ));
         }
     }
-    if let Ok(text) = fs::read_to_string("/dev/kmsg") {
-        return Ok((" /dev/kmsg".into(), text));
-    }
     match Command::new("dmesg").output() {
         Ok(output) if output.status.success() => Ok((
             "dmesg".into(),
@@ -393,7 +401,10 @@ fn read_kernel_log(since: Option<&str>) -> std::result::Result<(String, String),
             "kernel log inaccessible: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )),
-        Err(e) => Err(format!("kernel log inaccessible: {e}")),
+        Err(e) => Err(format!(
+            "kernel log inaccessible: journalctl failed and dmesg did not run ({e}). dmesg is in the package {}.",
+            crate::requirements::find("dmesg").map_or("util-linux", |r| r.package)
+        )),
     }
 }
 

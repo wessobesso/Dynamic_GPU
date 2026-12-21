@@ -64,12 +64,13 @@ pub struct BusPeer {
 }
 
 /// Discover reset methods and build a bus-reset safety report. Never writes sysfs.
-pub fn discover_reset_capabilities(gpu_pci: &str, audio_pci: &str) -> Result<ResetCapabilityReport> {
+pub fn discover_reset_capabilities(
+    gpu_pci: &str,
+    audio_pci: &str,
+) -> Result<ResetCapabilityReport> {
     let gpu = discover_pci_device(gpu_pci)?;
     let audio = discover_pci_device(audio_pci).ok();
-    let original = sysfs::read_optional(
-        sysfs::pci_device_path(gpu_pci).join("reset_method"),
-    );
+    let original = sysfs::read_optional(sysfs::pci_device_path(gpu_pci).join("reset_method"));
     let parent = gpu.parent_bridge.clone();
     let parent_methods = parent
         .as_ref()
@@ -78,10 +79,7 @@ pub fn discover_reset_capabilities(gpu_pci: &str, audio_pci: &str) -> Result<Res
         .unwrap_or_default();
 
     let bus_devices = devices_on_same_bus(gpu_pci)?;
-    let iommu_members = gpu
-        .iommu_group
-        .map(iommu_members)
-        .unwrap_or_default();
+    let iommu_members = gpu.iommu_group.map(iommu_members).unwrap_or_default();
 
     let mut notes = Vec::new();
     notes.push(
@@ -99,7 +97,11 @@ pub fn discover_reset_capabilities(gpu_pci: &str, audio_pci: &str) -> Result<Res
                 .into(),
         );
     }
-    if audio.as_ref().map(|a| !a.reset.reset_node_present).unwrap_or(false) {
+    if audio
+        .as_ref()
+        .map(|a| !a.reset.reset_node_present)
+        .unwrap_or(false)
+    {
         notes.push(
             "Audio function has no sysfs reset node; FLR of the VGA function should not be assumed to reset audio."
                 .into(),
@@ -160,7 +162,14 @@ pub fn build_bus_reset_safety(
     let host_critical: Vec<String> = peers
         .iter()
         .filter(|p| p.address != gpu_pci && p.address != audio_pci)
-        .map(|p| format!("{} {} driver={}", p.address, p.vendor_device, p.driver.as_deref().unwrap_or("none")))
+        .map(|p| {
+            format!(
+                "{} {} driver={}",
+                p.address,
+                p.vendor_device,
+                p.driver.as_deref().unwrap_or("none")
+            )
+        })
         .collect();
 
     let mut findings = Vec::new();
@@ -193,7 +202,8 @@ pub fn build_bus_reset_safety(
         ));
     }
     findings.push(
-        "Bus reset is a wider operation than FLR and is not executable in this Phase 2 build.".into(),
+        "Bus reset is a wider operation than FLR and is not executable in this Phase 2 build."
+            .into(),
     );
     findings.push(
         "Desktop GB202/GB203 WPR2 reports must not be assumed to apply to this laptop GB206M GPU."
@@ -220,9 +230,8 @@ pub fn build_bus_reset_safety(
 }
 
 fn devices_on_same_bus(pci: &str) -> Result<Vec<String>> {
-    let addr = PciAddress::parse(pci).ok_or_else(|| {
-        crate::error::Error::Message(format!("invalid PCI address {pci}"))
-    })?;
+    let addr = PciAddress::parse(pci)
+        .ok_or_else(|| crate::error::Error::Message(format!("invalid PCI address {pci}")))?;
     let mut out = Vec::new();
     for name in sysfs::list_dir_names("/sys/bus/pci/devices")? {
         if let Some(other) = PciAddress::parse(&name) {

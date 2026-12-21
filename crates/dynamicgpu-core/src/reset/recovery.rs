@@ -142,7 +142,9 @@ pub fn attempt_safe_recovery(
 }
 
 pub fn write_reset_method(gpu_pci: &str, method: &str) -> Result<()> {
-    let path = Path::new("/sys/bus/pci/devices").join(gpu_pci).join("reset_method");
+    let path = Path::new("/sys/bus/pci/devices")
+        .join(gpu_pci)
+        .join("reset_method");
     fs::write(&path, format!("{method}\n")).map_err(|e| crate::error::Error::io(&path, e))
 }
 
@@ -152,6 +154,8 @@ pub fn bind_driver(driver: &str, pci: &str) -> Result<()> {
 }
 
 pub fn unbind_driver(driver: &str, pci: &str) -> Result<()> {
-    let path = Path::new("/sys/bus/pci/drivers").join(driver).join("unbind");
+    let path = Path::new("/sys/bus/pci/drivers")
+        .join(driver)
+        .join("unbind");
     fs::write(&path, format!("{pci}\n")).map_err(|e| crate::error::Error::io(&path, e))
 }

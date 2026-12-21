@@ -3,9 +3,7 @@ use std::path::Path;
 
 use crate::discovery::sysfs;
 use crate::error::{Error, Result};
-use crate::types::{
-    LinkInfo, PciAddress, PciBar, PciDevice, PciId, PowerInfo, ResetCapabilities,
-};
+use crate::types::{LinkInfo, PciAddress, PciBar, PciDevice, PciId, PowerInfo, ResetCapabilities};
 
 const PCI_DEVICES: &str = "/sys/bus/pci/devices";
 
@@ -41,8 +39,7 @@ pub fn discover_pci_device(address: &str) -> Result<PciDevice> {
     let link = read_link_info(&path);
     let power = read_power_info(&path);
     let bars = read_bars(&path);
-    let numa_node = sysfs::read_optional(path.join("numa_node"))
-        .and_then(|s| s.parse().ok());
+    let numa_node = sysfs::read_optional(path.join("numa_node")).and_then(|s| s.parse().ok());
     let irq = sysfs::read_optional(path.join("irq")).and_then(|s| s.parse().ok());
     let parent_bridge = detect_parent_bridge(&path);
 

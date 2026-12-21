@@ -7,8 +7,8 @@ use dynamicgpu_core::reset::discovery::discover_reset_capabilities;
 use dynamicgpu_core::reset::executor::{execute_flr_test, ExecuteRequest};
 use dynamicgpu_core::reset::preflight::run_preflight;
 use dynamicgpu_core::reset::report::{
-    first_flr_succeeded, generate_flr_plan, next_flr_index, plan_text, summary_text, write_baseline,
-    write_flr_result, write_json, write_phase2_summary,
+    first_flr_succeeded, generate_flr_plan, next_flr_index, plan_text, summary_text,
+    write_baseline, write_flr_result, write_json, write_phase2_summary,
 };
 use dynamicgpu_core::reset::resources::{
     analyze_dependencies, investigate_resource_usage, resource_usage_text,
@@ -64,6 +64,11 @@ pub enum ReportFormat {
 }
 
 pub fn run(cmd: ResetCommands) -> Result<()> {
+    // These diagnostics were written for one laptop and use its addresses.
+    let vendor = fs::read_to_string(format!("/sys/bus/pci/devices/{DEFAULT_GPU_PCI}/vendor"));
+    if vendor.ok().as_deref().map(str::trim) != Some("0x10de") {
+        anyhow::bail!("These diagnostics only work on the reference laptop. Use: dynamicgpu check");
+    }
     match cmd {
         ResetCommands::Capabilities { json } => cmd_capabilities(json),
         ResetCommands::Preflight { json } => cmd_preflight(json),
@@ -83,7 +88,12 @@ fn cmd_capabilities(json: Option<PathBuf>) -> Result<()> {
     let report = discover_reset_capabilities(DEFAULT_GPU_PCI, DEFAULT_AUDIO_PCI)
         .context("reset capability discovery failed")?;
     println!("DynamicGPU reset capabilities (read-only)");
-    println!("GPU {} [{}] driver={}", report.gpu_pci, report.gpu_vendor_device, report.gpu_driver.as_deref().unwrap_or("none"));
+    println!(
+        "GPU {} [{}] driver={}",
+        report.gpu_pci,
+        report.gpu_vendor_device,
+        report.gpu_driver.as_deref().unwrap_or("none")
+    );
     println!(
         "Audio {} driver={}",
         report.audio_pci,
@@ -202,7 +212,10 @@ fn cmd_test(
         for finding in &caps.bus_reset_safety.findings {
             println!("  - {finding}");
         }
-        write_json("reports/phase2/bus-reset-safety.json", &caps.bus_reset_safety)?;
+        write_json(
+            "reports/phase2/bus-reset-safety.json",
+            &caps.bus_reset_safety,
+        )?;
         std::process::exit(2);
     }
     if method != "flr" {
@@ -234,11 +247,30 @@ fn cmd_test(
         );
     }
     if cycles > 3 {
-        anyhow::bail!("Phase 2 allows at most 3 cycles in one invocation after the first successful test");
+        anyhow::bail!(
+            "Phase 2 allows at most 3 cycles in one invocation after the first successful test"
+        );
     }
 
-    let mut index = next_flr_index();
+    // Never at the same time as a switch, and only while Linux has the GPU.
+    #[cfg(feature = "physical-switching")]
+    let _lock = {
+        use dynamicgpu_core::shared::record::{Position, StateStore};
+        let store = StateStore::new(dynamicgpu_core::roles::DEFAULT_STATE_DIR);
+        let lock = store.lock()?;
+        let root = dynamicgpu_core::discovery::SystemRoot::live();
+        if !matches!(
+            store.load(&root)?.map(|s| s.position),
+            None | Some(Position::Host)
+        ) {
+            anyhow::bail!("The GPU is not with Linux. See: dynamicgpu status");
+        }
+        lock
+    };
+
+    let first_index = next_flr_index();
     for n in 0..cycles {
+        let index = first_index + n;
         if n > 0 && !first_flr_succeeded() {
             anyhow::bail!("stopping repeated cycles because the first FLR test has not succeeded");
         }
@@ -271,7 +303,6 @@ fn cmd_test(
             let _ = write_phase2_summary();
             std::process::exit(4);
         }
-        index += 1;
     }
     let _ = write_phase2_summary();
     Ok(())
@@ -285,7 +316,10 @@ fn cmd_verify(json: Option<PathBuf>) -> Result<()> {
     println!("PCI IDs match: {}", report.pci_ids_match);
     println!("NVIDIA driver bound: {}", report.nvidia_driver_bound);
     println!("nvidia-smi lists GPU: {}", report.nvidia_smi_lists_gpu);
-    println!("NVIDIA driver initialized: {}", report.nvidia_driver_initialized);
+    println!(
+        "NVIDIA driver initialized: {}",
+        report.nvidia_driver_initialized
+    );
     println!("GPU memory accessible: {}", report.gpu_memory_accessible);
     println!("Telemetry readable: {}", report.telemetry_readable);
     println!("GSP initialized: {}", report.gsp_initialized);
@@ -326,7 +360,9 @@ fn cmd_resources() -> Result<()> {
     fs::write("reports/phase2/resource-usage.txt", &text)
         .context("failed to write resource-usage.txt")?;
     print!("{text}");
-    eprintln!("Wrote reports/phase2/resource-usage.json, resource-usage.txt, dependency-analysis.json");
+    eprintln!(
+        "Wrote reports/phase2/resource-usage.json, resource-usage.txt, dependency-analysis.json"
+    );
     Ok(())
 }
 

@@ -1,35 +1,125 @@
+mod hardware_cli;
+mod menu_cli;
 mod reset_cli;
+mod setup_cli;
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
-use dynamicgpu_core::collect_report;
+use clap::{Args, Parser, Subcommand};
+use dynamicgpu_core::{
+    collect_report, discovery::SystemRoot, roles::DEFAULT_STATE_DIR, switching::Direction, vm_guard,
+};
+
+/// The launcher reads this to tell the two builds apart.
+const VERSION: &str = if cfg!(feature = "physical-switching") {
+    concat!(env!("CARGO_PKG_VERSION"), " (hardware test build)")
+} else {
+    concat!(env!("CARGO_PKG_VERSION"), " (normal build)")
+};
 
 #[derive(Parser, Debug)]
 #[command(
     name = "dynamicgpu",
-    about = "DynamicGPU — GPU ownership and passthrough management",
-    long_about = "Phase 1 discovery remains read-only.\n\
-                  Phase 2 adds reset diagnostics. Hardware FLR requires explicit confirmation."
+    version = VERSION,
+    about = "Move a discrete GPU between Linux and a virtual machine without a restart",
+    after_help = "First use:\n  \
+        1. dynamicgpu discover              see what was found\n  \
+        2. sudo dynamicgpu roles confirm    choose which GPU moves\n  \
+        3. dynamicgpu setup                 see what is still missing\n  \
+        4. sudo dynamicgpu switch-to-vm --check\n\n\
+        Menu: ./dynamicgpu in the project folder, or dynamicgpu menu\n\
+        If something went wrong: dynamicgpu status"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
 
+#[derive(Args, Debug)]
+struct StateDir {
+    /// Where the confirmed roles and the switch record are stored
+    #[arg(long, default_value = DEFAULT_STATE_DIR)]
+    state_dir: PathBuf,
+}
+
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Show current GPU ownership summary
-    Status,
-    /// Detailed hardware inspection (human-readable)
-    Inspect {
-        /// Also write JSON to this path
-        #[arg(long)]
-        json: Option<PathBuf>,
+    /// Open the numbered menu (what ./dynamicgpu opens)
+    Menu {
+        #[command(flatten)]
+        state: StateDir,
     },
-    /// Full Phase 1 diagnostic report
+    /// Show who has each GPU now, and what to do if something is wrong
+    Status {
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        state: StateDir,
+    },
+    /// Identify the CPU, GPUs, drivers and related devices
+    Discover {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show, confirm or forget which GPU stays with Linux and which moves
+    Roles {
+        #[command(subcommand)]
+        command: Option<hardware_cli::RolesCommand>,
+        /// Where the confirmed roles are stored
+        #[arg(long, global = true, default_value = DEFAULT_STATE_DIR)]
+        state_dir: PathBuf,
+    },
+    /// Show which implementations fit this computer and what blocks switching
+    Check {
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        state: StateDir,
+    },
+    /// Check the system's configuration, or manage DynamicGPU's own files
+    Setup {
+        #[command(subcommand)]
+        command: Option<setup_cli::SetupCommand>,
+        #[arg(long, global = true, default_value = DEFAULT_STATE_DIR)]
+        state_dir: PathBuf,
+    },
+    /// Hand the primary GPU to the VM side (normal builds can only check)
+    SwitchToVm(hardware_cli::SwitchArgs),
+    /// Return the primary GPU to Linux (normal builds can only check)
+    SwitchToHost(hardware_cli::SwitchArgs),
+    /// Show whether sleep is blocked, or repair the block by hand
+    Sleep {
+        #[command(subcommand)]
+        command: Option<hardware_cli::SleepCommand>,
+        #[arg(long, global = true, default_value = DEFAULT_STATE_DIR)]
+        state_dir: PathBuf,
+    },
+    /// Show the log of the last switch
+    Logs {
+        /// List all logs instead
+        #[arg(long)]
+        list: bool,
+        #[command(flatten)]
+        state: StateDir,
+    },
+    /// Save a redacted hardware snapshot to a new file, for use in tests
+    Capture {
+        #[arg(long, short)]
+        output: PathBuf,
+        #[arg(long, default_value = "Hardware snapshot")]
+        description: String,
+    },
+    /// Used by libvirt: may the VM on standard input start? Changes nothing
+    #[command(hide = true)]
+    VmGuard {
+        #[command(flatten)]
+        state: StateDir,
+    },
+    /// Detailed NVIDIA report from the first project phase
+    #[command(hide = true)]
     Diagnostics {
         /// Output format
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -38,32 +128,9 @@ enum Commands {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
-    /// Phase 2 reset diagnostics
-    #[command(subcommand)]
+    /// Reset diagnostics for the reference laptop only
+    #[command(subcommand, hide = true)]
     Reset(reset_cli::ResetCommands),
-    /// Show project phase / capability info
-    Config,
-    /// Placeholder — Phase 3+
-    #[command(hide = true)]
-    Host,
-    /// Placeholder — Phase 5+
-    #[command(subcommand)]
-    Vm(VmCommands),
-    /// Placeholder — Phase 3+
-    #[command(hide = true)]
-    SwitchToHost,
-    /// Placeholder — Phase 5+
-    #[command(hide = true)]
-    SwitchToVm,
-    /// Placeholder — future logging subsystem
-    #[command(hide = true)]
-    Logs,
-}
-
-#[derive(Subcommand, Debug)]
-enum VmCommands {
-    Start,
-    Stop,
 }
 
 #[derive(Clone, Debug, clap::ValueEnum)]
@@ -73,110 +140,33 @@ enum OutputFormat {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    match cli.command {
-        Commands::Status => cmd_status(),
-        Commands::Inspect { json } => cmd_inspect(json),
+    match Cli::parse().command {
+        Commands::Menu { state } => menu_cli::cmd_menu(&state.state_dir),
+        Commands::Status { json, state } => hardware_cli::cmd_status(json, &state.state_dir),
+        Commands::Discover { json } => hardware_cli::cmd_discover(json),
+        Commands::Roles { command, state_dir } => hardware_cli::cmd_roles(command, &state_dir),
+        Commands::Check { json, state } => hardware_cli::cmd_check(json, &state.state_dir),
+        Commands::Setup { command, state_dir } => setup_cli::cmd_setup(command, &state_dir),
+        Commands::SwitchToVm(args) => hardware_cli::cmd_switch(Direction::ToVm, &args),
+        Commands::SwitchToHost(args) => hardware_cli::cmd_switch(Direction::ToHost, &args),
+        Commands::Sleep { command, state_dir } => hardware_cli::cmd_sleep(command, &state_dir),
+        Commands::Logs { list, state } => hardware_cli::cmd_logs(list, &state.state_dir),
+        Commands::Capture {
+            output,
+            description,
+        } => hardware_cli::cmd_capture(output, description),
+        Commands::VmGuard { state } => cmd_vm_guard(&state.state_dir),
         Commands::Diagnostics { format, output } => cmd_diagnostics(format, output),
         Commands::Reset(cmd) => reset_cli::run(cmd),
-        Commands::Config => cmd_config(),
-        Commands::Host
-        | Commands::SwitchToHost
-        | Commands::SwitchToVm
-        | Commands::Logs
-        | Commands::Vm(_) => {
-            eprintln!(
-                "This command is not available yet.\n\
-                 Phase 2 covers reset diagnostics only; VFIO binding and VM switching come later."
-            );
-            std::process::exit(2);
-        }
     }
 }
 
-fn cmd_status() -> Result<()> {
-    let report = collect_report().context("failed to collect diagnostic report")?;
-    println!("DynamicGPU status (Phase 1 discovery + Phase 2 reset diagnostics)");
-    println!(
-        "Host: {} | kernel {}",
-        report.host.os_pretty_name.as_deref().unwrap_or("?"),
-        report.host.kernel_release
-    );
-    println!(
-        "IOMMU: {} | vfio-pci: {}",
-        if report.host.iommu_enabled {
-            "groups present"
-        } else {
-            "not present"
-        },
-        report.vfio_pci_available
-    );
-    println!();
-    if report.gpu_targets.is_empty() {
-        println!("No NVIDIA GPU targets found.");
-    }
-    for t in &report.gpu_targets {
-        println!("GPU {} [{}]", t.address, t.vendor_device);
-        println!(
-            "  owner: {:?} | driver: {}",
-            t.owner,
-            t.driver.as_deref().unwrap_or("(unbound)")
-        );
-        println!(
-            "  IOMMU group {} | reset: {}",
-            t.iommu_group
-                .map(|g| g.to_string())
-                .unwrap_or_else(|| "(none)".into()),
-            if t.reset_methods.is_empty() {
-                "(none)".into()
-            } else {
-                t.reset_methods.join(", ")
-            }
-        );
-        if let Some(audio) = &t.audio_function {
-            println!(
-                "  audio: {audio} ({})",
-                t.audio_driver.as_deref().unwrap_or("unbound")
-            );
-        }
-        println!("  DRM: {}", t.drm_card.as_deref().unwrap_or("(none)"));
-    }
-    println!();
-    println!(
-        "NVIDIA modules: {} | /dev/nvidia*: {}",
-        if report.nvidia.loaded_modules.is_empty() {
-            "(none)".into()
-        } else {
-            report.nvidia.loaded_modules.join(", ")
-        },
-        if report.nvidia.device_nodes_present.is_empty() {
-            "absent"
-        } else {
-            "present"
-        }
-    );
-    if !report.warnings.is_empty() {
-        println!();
-        println!("Warnings: {}", report.warnings.len());
-        for w in report.warnings.iter().take(5) {
-            println!("  ! {w}");
-        }
-        if report.warnings.len() > 5 {
-            println!("  … (run `dynamicgpu diagnostics` for full list)");
-        }
-    }
-    Ok(())
-}
-
-fn cmd_inspect(json: Option<PathBuf>) -> Result<()> {
-    let report = collect_report().context("failed to collect diagnostic report")?;
-    print!("{}", report.to_text());
-    if let Some(path) = json {
-        fs::write(&path, report.to_json_pretty()?)
-            .with_context(|| format!("failed to write {}", path.display()))?;
-        eprintln!("JSON written to {}", path.display());
-    }
-    Ok(())
+fn cmd_vm_guard(state_dir: &Path) -> Result<()> {
+    let mut definition = String::new();
+    std::io::stdin()
+        .read_to_string(&mut definition)
+        .context("the VM's definition could not be read")?;
+    vm_guard::allow_start(&SystemRoot::live(), state_dir, &definition).map_err(anyhow::Error::msg)
 }
 
 fn cmd_diagnostics(format: OutputFormat, output: Option<PathBuf>) -> Result<()> {
@@ -193,29 +183,5 @@ fn cmd_diagnostics(format: OutputFormat, output: Option<PathBuf>) -> Result<()> 
         }
         None => print!("{body}"),
     }
-    Ok(())
-}
-
-fn cmd_config() -> Result<()> {
-    println!("DynamicGPU configuration");
-    println!("  phase:         2 — reset diagnostics");
-    println!("  core crate:    dynamicgpu-core");
-    println!("  discovery:     read-only (Phase 1 preserved)");
-    println!("  reset inspect: read-only");
-    println!("  reset test:    FLR only, confirmation + root + passing preflight required");
-    println!("  bus reset:     not executable");
-    println!("  VFIO/VM:       not implemented");
-    println!();
-    println!("CLI surface:");
-    println!("  dynamicgpu status");
-    println!("  dynamicgpu inspect");
-    println!("  dynamicgpu diagnostics");
-    println!("  dynamicgpu reset capabilities");
-    println!("  dynamicgpu reset preflight");
-    println!("  dynamicgpu reset test --method flr");
-    println!("  dynamicgpu reset verify");
-    println!("  dynamicgpu reset report");
-    println!("  dynamicgpu reset resources");
-    println!("  dynamicgpu config");
     Ok(())
 }

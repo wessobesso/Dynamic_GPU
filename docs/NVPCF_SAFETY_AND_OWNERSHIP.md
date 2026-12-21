@@ -16,7 +16,7 @@
 
 ## Ownership model (DynamicGPU)
 
-This host uses **reboot-selected** modes (`docs/PHASE4_REVISED_ARCHITECTURE.md`):
+This host supports **runtime switching**, verified in [VERIFICATION.md](VERIFICATION.md). Reboot-selected modes remain an optional fallback. The same ownership states apply to both:
 
 | Mode | GPU driver | VM GPU | Proxy policy |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ This host uses **reboot-selected** modes (`docs/PHASE4_REVISED_ARCHITECTURE.md`)
 | Windows VM | `vfio-pci` | `dynamicgpu-win11` owns both functions | Serve allowlisted **non-GPU** reads; no GPU MMIO |
 | Transition | unbound / rebound | VM stopped or starting | `OWNER=QUIESCED`; reject hardware ops |
 
-Dynamic switching without reboot remains unsupported. Ownership coordination is still required so a running proxy cannot outlive a mode change.
+Ownership coordination is required so a running proxy cannot outlive a switch. Proxy behavior during runtime switching has not been separately verified.
 
 ### Quiesce protocol
 

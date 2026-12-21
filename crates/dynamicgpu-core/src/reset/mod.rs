@@ -28,7 +28,9 @@ pub use report::{
     generate_flr_plan, load_phase2_summary, write_baseline, write_phase2_summary, FlrTestPlan,
     Phase2Summary,
 };
-pub use resources::{analyze_dependencies, investigate_resource_usage, DependencyAnalysis, ResourceUsageReport};
+pub use resources::{
+    analyze_dependencies, investigate_resource_usage, DependencyAnalysis, ResourceUsageReport,
+};
 pub use verification::{verify_current_state, VerificationReport};
 
 /// Default NVIDIA VGA function on the initial target laptop.

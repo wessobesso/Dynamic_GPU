@@ -3,7 +3,7 @@
 **/*.rs.bk
 .cargo-cache/
 
-# --- Existing report ignores (Phase 1–2 generated outputs) ---
+# --- Output of the hidden reset diagnostics (reports/phase2) ---
 /reports/*.json
 /reports/*.md
 /reports/phase2/*.json
@@ -71,17 +71,3 @@ initramfs-*.img
 *.old
 *.orig
 *.rej
-
-# --- Unpacked initramfs accidentally extracted into host/r0 ---
-# Keep only R0 project source; ignore distro initramfs leftovers.
-/host/r0/*
-!/host/r0/install-r0.sh
-!/host/r0/rollback-r0.sh
-!/host/r0/udev/
-!/host/r0/udev/**
-!/host/r0/sddm.conf.d/
-!/host/r0/sddm.conf.d/**
-!/host/r0/plasma-workspace-env/
-!/host/r0/plasma-workspace-env/**
-!/host/r0/environment.d/
-!/host/r0/environment.d/**

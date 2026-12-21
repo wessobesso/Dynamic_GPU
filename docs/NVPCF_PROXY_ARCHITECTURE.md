@@ -109,7 +109,7 @@ Full rules: `docs/NVPCF_SAFETY_AND_OWNERSHIP.md`.
 - Fixing or hiding `ROOT\UNNAMED_DEVICE` Code 31 by deleting devices.
 - Downgrading NVIDIA drivers.
 - Replacing `nvpcf.sys` with a stub.
-- Live GPU ownership switching without reboot (still unsupported on this host).
+- Implementing live GPU ownership switching. It is verified on this host, but handled outside the proxy.
 - Custom QEMU builds for NVPCF alone.
 
 ## Success definition
@@ -117,5 +117,5 @@ Full rules: `docs/NVPCF_SAFETY_AND_OWNERSHIP.md`.
 1. Guest `ACPI\NVDA0820\NPCF` remains ProblemCode 0 with `nvpcf` running.
 2. Daemon logs show DSM-backed mailbox exchanges matching the protocol.
 3. RTX 5060 remains free of Code 43 (battery SSDT untouched in spirit and content).
-4. GPU mode switching (reboot-selected) still works; proxy cannot touch the other’s hardware.
+4. GPU switching, at runtime or by reboot, still works; proxy cannot touch the other’s hardware.
 5. Optional: NVIDIA Control Panel reports Dynamic Boost once live budgets are wired — **not claimed until measured**.

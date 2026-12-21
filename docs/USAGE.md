@@ -1,0 +1,185 @@
+# Commands and troubleshooting
+
+## Commands
+
+| Command | Purpose | Changes anything? |
+| --- | --- | --- |
+| `menu` | The numbered menu that `./dynamicgpu` opens | Only through the switch commands |
+| `status` | Who has each GPU, and what to do if something is wrong | No |
+| `discover` | Hardware, drivers, related devices and GPU users | No |
+| `roles` | Show the GPU roles | No |
+| `roles confirm` | Save the roles after you type "yes" | Saves `roles.json` |
+| `roles forget` | Delete the saved roles | Deletes `roles.json` |
+| `check` | Matching implementations and everything that blocks switching | No |
+| `setup` | Check packages, boot options and desktop settings | No |
+| `setup show` | Print the files an installation would write | No |
+| `setup install`, `setup remove` | Add or delete those files | Up to three files; see [INSTALL.md](INSTALL.md) |
+| `switch-to-vm --check`, `switch-to-host --check` | Run every check for a real switch | No |
+| `switch-to-vm`, `switch-to-host` | Switch | Refused in normal builds |
+| `sleep` | Show whether sleep is blocked, and why | No |
+| `sleep block` | Put a missing sleep block back | One file in `/run` |
+| `sleep allow` | Remove a leftover block. Refused unless the GPU is verifiably with Linux | One file in `/run` |
+| `logs` | The log of the last switch; `--list` for all | No |
+| `capture -o file.json` | Save a redacted hardware snapshot | Writes that file |
+
+`status`, `discover` and `check` accept `--json`. Run `status` and the switch checks with `sudo`, because only root can see every program that uses a GPU.
+
+The hidden commands `diagnostics` and `reset` date from the first project phases and are only for the reference laptop. In normal builds, `reset` cannot reset anything.
+
+## Menu
+
+```bash
+cd DynamicGPU
+./dynamicgpu          # look
+sudo ./dynamicgpu     # to change the GPU
+```
+
+What the launcher does:
+
+| Situation | What happens |
+| --- | --- |
+| A build in `target/release` that is up to date | Starts it |
+| A normal build that is older than the code | Rebuilds it as a normal build, then starts it |
+| A hardware test build | Starts it as it is. It is never rebuilt or replaced; a note says if it is older than the code |
+| No build, but the build tools are there | Builds a normal build from source |
+| No build and no build tools | Uses the installed package if there is one; a package needs no build tools. Otherwise it offers to install `rust` and `gcc` |
+| `rustup` without a toolchain | Asks you to run `rustup default stable`. It does not offer `rust`, which conflicts with `rustup` |
+| Started with `sudo` | Never builds. Run it once without `sudo` first |
+
+During development, use `cargo run -- menu` instead.
+
+**First launch.** Before the menu opens, the program checks everything it needs. It does this on every launch, but only shows something if a requirement is missing. If something DynamicGPU may install is missing, it shows the setup screen:
+
+```text
+DynamicGPU - Initial Setup
+
+Some required dependencies are missing.
+
+Missing:
+  [x] wpctl (package wireplumber): checks that sound survives a switch
+
+Would you like DynamicGPU to install them?
+
+1. Install missing dependencies
+2. Show installation commands
+3. Exit
+```
+
+Choice 1 lists the packages and why each is needed. It asks you to type `yes`, then runs `sudo pacman -S --needed ...` without `--noconfirm`, so pacman shows its own summary as well. Afterwards, it checks each requirement again instead of trusting pacman. If something is still missing, it shows the command to run by hand, and the likely cause if pacman's messages name one ([when pacman fails](INSTALL.md#when-pacman-fails)). Optional packages are listed but never installed from here.
+
+Installing is not offered while pacman has no package lists or another pacman is running. If the lists are more than a week old, it says so first. It never updates the system: that stays your decision (`sudo pacman -Syu`).
+
+GPU drivers, systemd, the desktop, kernel options and the IOMMU are not installed or changed. If one of them is missing, the program explains it and opens the menu, but switching will be refused until it is fixed. The [requirements](INSTALL.md#requirements) list everything.
+
+The menu shows the primary GPU, its PCI address, its driver, who owns it, its state, the other parts of the card that move with it (such as GPU audio), and whether sleep is blocked. It reads everything again after each choice.
+
+| Choice | What it does |
+| --- | --- |
+| 1. Unbind GPU from current driver | Unavailable. See below |
+| 2. Bind GPU to VFIO | The same as `switch-to-vm` |
+| 3. Unbind GPU from VFIO | Unavailable. See below |
+| 4. Return GPU to host driver | The same as `switch-to-host` |
+| 5. Refresh status | Reads the state again |
+| 6. Exit | |
+
+For 2 and 4, the menu shows the target GPU and its other parts. It refuses requests that do not fit the current state. It then runs every check of the real switch, and asks you to type `yes`, or `trial` for hardware that has not been verified. Afterwards it reads the hardware again and says whether the GPU really reached the new state. It never tries to repair anything by itself.
+
+Choices 1 and 3 would leave the GPU without any driver. DynamicGPU never does that on purpose: if anything goes wrong, its switching steps return the GPU to a driver. A GPU without a driver is a problem state, so these choices are refused and change nothing.
+
+| State shown | Meaning |
+| --- | --- |
+| Bound to NVIDIA, AMD or Intel driver | With Linux |
+| Bound to VFIO | Ready for a VM. "in use by a VM" means a VM has it open |
+| Unbound from all drivers | Something went wrong. Restart the computer |
+| Unknown or inconsistent | The parts of the card disagree, or the GPU has a driver DynamicGPU does not use. Restart the computer |
+
+Changes need root and a hardware test build. In a normal build, the menu only shows the state and refuses changes.
+
+## Owners
+
+| `status` says | Meaning |
+| --- | --- |
+| Linux | The normal driver has the GPU |
+| VFIO, ready for a VM | Moved, but unused |
+| a VM, through VFIO | A VM is using it. Shut the VM down before switching back |
+| split between Linux and VFIO | Something went wrong. Restart the computer |
+| nobody | No usable driver. Restart the computer |
+
+## Why a switch was refused
+
+A refusal means that nothing was changed.
+
+| Message | What to do |
+| --- | --- |
+| The GPU is in use by ... | Close that program |
+| Some processes could not be inspected | Use `sudo` |
+| The GPU roles have not been confirmed | `sudo dynamicgpu roles confirm` |
+| The saved GPU is missing or has moved | A card changed slots. Confirm the roles again |
+| KWin ... not the host GPU, or no fixed GPU | Follow [INSTALL.md](INSTALL.md#configure) |
+| The primary GPU is driving a screen | Connect the screen to the host GPU |
+| Sound is playing through the primary GPU | Choose another sound output |
+| IOMMU group also contains ... | The mainboard does not isolate this slot. Try another slot |
+| Unplug ... from the graphics card's USB-C port | Unplug it |
+| A virtual machine is running | Shut it down |
+| The computer is going to sleep | Try again when it is awake |
+| The computer could still sleep | Another file in `/etc/systemd/sleep.conf.d` allows it. Rename or remove that file |
+| The kernel, a driver or firmware has changed | The hardware must be verified again, in a supervised trial |
+| `... has not been moved to the VM side` when starting a VM | Switch to the VM side first |
+| Another DynamicGPU command is already running | Wait for it to finish |
+| The GPU stopped responding after the VM | Linux keeps working. Shut down fully to recover the GPU |
+
+## Sleep protection
+
+Suspend and hibernation are blocked while the primary GPU is away from Linux. `status` and `sleep` show this:
+
+| Shown | Meaning |
+| --- | --- |
+| allowed | The GPU is with Linux |
+| blocked, because ... | Intended. The block goes away after `switch-to-host` or a restart |
+| blocked, but no longer needed | Left over from an interruption. Run `sudo dynamicgpu sleep allow` |
+| **NOT BLOCKED**, although ... | Do not let the computer sleep. Run `sudo dynamicgpu sleep block` |
+
+**How it works.** Before the first change, DynamicGPU writes `/run/systemd/sleep.conf.d/zz-dynamicgpu.conf`, which switches off every kind of sleep. It then asks systemd-logind to confirm this, and checks that no sleep has already begun. If any of that fails, the switch is refused. The file is removed only after the GPU's return has been verified from scratch.
+
+The file does not depend on a running program, so it stays if DynamicGPU crashes. Everything in `/run` is cleared by a restart, so the computer can never lose sleep permanently.
+
+| Event | Sleep |
+| --- | --- |
+| Switch refused, rolled back or returned successfully | Allowed again, once the GPU is verified on Linux |
+| DynamicGPU crashed or was killed during a switch | Blocked until a restart |
+| Rollback failed, or a driver is stuck | Blocked until a restart |
+| Shutdown or restart | Possible at any time, except while a switch is running |
+
+**While sleep is blocked:**
+
+- **Closing the lid does not suspend the laptop.** Do not put it in a bag.
+- It cannot save itself by hibernating when the battery runs out. Keep it plugged in.
+- `systemctl soft-reboot` is not enough to clear a problem, because the kernel keeps running. Use a full restart.
+
+**What it cannot stop:** programs run as root that bypass systemd, such as `rtcwake` or a direct write to `/sys/power/state`. The older scripts in `reports/r0/` do not block sleep either. After using them, run `sudo dynamicgpu sleep block`; it needs confirmed roles. After they return the GPU, run `sudo dynamicgpu sleep allow`.
+
+## When something went wrong
+
+Start with `sudo dynamicgpu status`, then `dynamicgpu logs`.
+
+| Result | Meaning | What to do |
+| --- | --- | --- |
+| The GPU is back on Linux | The switch failed and was undone | Read the reason, then try again |
+| Needs attention | It could not be undone completely | Read the log, then restart |
+| A driver is stuck | The kernel will not finish | Save your work and restart. Do not retry, and do not stop the stuck process |
+| Interrupted | DynamicGPU or the computer stopped part-way | Restart |
+
+After a restart the GPU begins with Linux again, and the old record no longer counts. If the GPU is still missing, shut down fully, wait a few seconds and start again.
+
+If the desktop does not start after `setup install`, log in on a text console (Ctrl+Alt+F3), run `sudo dynamicgpu setup remove` and restart.
+
+## Safety
+
+- Normal builds contain no way to write to a device for switching.
+- Only the confirmed primary GPU and parts of its card can be changed.
+- One switch runs at a time, and the computer is kept from sleeping or shutting down meanwhile.
+- DynamicGPU never stops programs, unloads GPU drivers or starts and stops VMs.
+- Every result is checked again from scratch.
+- libvirt refuses to start a VM whose GPU has not been moved, once the [libvirt file](INSTALL.md#virtual-machine-configuration) is installed.
+- After updating the kernel or GPU driver, restart before switching. Otherwise the returning GPU may meet a driver that no longer matches.
+- The computer cannot suspend or hibernate while the GPU is away from Linux. See [sleep protection](#sleep-protection).

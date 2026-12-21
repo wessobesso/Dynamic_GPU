@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stops a VM from starting with a GPU that has not been moved yet.
+# Written by "dynamicgpu setup install"; removed by "dynamicgpu setup remove".
+#
+# libvirt runs this before it touches any device, with the VM's definition on
+# standard input. It only checks. VMs without a GPU are not affected.
+
+[ "$2" = prepare ] || exit 0
+# Without DynamicGPU there is nothing to check against.
+[ -x /usr/bin/dynamicgpu ] || exit 0
+exec /usr/bin/dynamicgpu vm-guard

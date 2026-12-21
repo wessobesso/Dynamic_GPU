@@ -38,13 +38,7 @@ pub fn read_u8_hex(path: impl AsRef<Path>) -> Result<u8> {
 pub fn symlink_target_name(path: impl AsRef<Path>) -> Option<String> {
     let path = path.as_ref();
     let target = fs::read_link(path).ok()?;
-    target
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-}
-
-pub fn path_exists(path: impl AsRef<Path>) -> bool {
-    path.as_ref().exists()
+    target.file_name().map(|s| s.to_string_lossy().into_owned())
 }
 
 pub fn list_dir_names(path: impl AsRef<Path>) -> Result<Vec<String>> {

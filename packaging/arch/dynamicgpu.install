@@ -1,0 +1,11 @@
+post_install() {
+  echo "Nothing on this computer has been configured yet. Start with: dynamicgpu setup"
+}
+
+pre_remove() {
+  if [ -e /var/lib/dynamicgpu/setup.json ]; then
+    echo "The files written by 'dynamicgpu setup install' stay behind. They keep the"
+    echo "desktop on the host GPU, and no longer check VMs before they start."
+    echo "To remove them, reinstall the package and run: sudo dynamicgpu setup remove"
+  fi
+}

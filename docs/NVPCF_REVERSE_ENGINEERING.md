@@ -29,9 +29,9 @@ That matches the Lenovo `NPCF` firmware UUID exactly.
 | Area | Finding |
 | --- | --- |
 | DynamicGPU Rust crates | Phase 1 discovery + Phase 2 reset diagnostics only. No VM XML generator, no ACPI injector, no host daemon yet. |
-| Ownership model | Documented as reboot-selected Linux GPU vs Windows VFIO modes (`docs/PHASE4_REVISED_ARCHITECTURE.md`). Live NVIDIA↔VFIO without reboot is NO-GO. |
+| Ownership model | Documented as reboot-selected Linux GPU vs Windows VFIO modes (`docs/history/PHASE4_REVISED_ARCHITECTURE.md`). At the time, live switching was considered NO-GO; it has since been verified (`docs/VERIFICATION.md`). |
 | VM ACPI today | Live `dynamicgpu-win11` injects `-acpitable` for `SSDT1.dat` (battery / Code 43) and `SSDT_NPCF.aml`. |
-| Prior reports | `reports/phase4/windows-driver-startup-analysis.md`, `nvidia-virtualization-compatibility.md` record early `nvpcf` Code 31 on `ROOT\UNNAMED_DEVICE\0000` while the GPU Code 43 sequence was separate. |
+| Prior reports | `docs/history/reports/phase4/windows-driver-startup-analysis.md`, `nvidia-virtualization-compatibility.md` record early `nvpcf` Code 31 on `ROOT\UNNAMED_DEVICE\0000` while the GPU Code 43 sequence was separate. |
 | `nvpcf.sys` in workspace before this work | **Missing.** Obtained from the public 621.47 package. Guest-local copy was not read (no QGA; Windows NVMe not mounted). |
 
 ## Driver binding surface

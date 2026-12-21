@@ -108,7 +108,7 @@ fn loaded_nvidia_modules() -> Vec<String> {
     let mut loaded = Vec::new();
     for line in modules.lines() {
         let name = line.split_whitespace().next().unwrap_or("");
-        if NVIDIA_MODULES.iter().any(|m| *m == name) || name.starts_with("nvidia") {
+        if NVIDIA_MODULES.contains(&name) || name.starts_with("nvidia") {
             loaded.push(name.to_string());
         }
     }

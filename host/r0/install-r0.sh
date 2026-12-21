@@ -3,6 +3,14 @@
 # Does NOT restart SDDM, KWin, or udev-settle the session compositor.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+
+# The udev rule is a template. Installed unfilled, it would match no GPU.
+if unfilled=$(grep -rnoE '@[A-Z][A-Z_]*@' "$ROOT/udev" "$ROOT/plasma-workspace-env" "$ROOT/sddm.conf.d"); then
+  echo "These placeholders must be replaced with this computer's values first:" >&2
+  echo "$unfilled" >&2
+  exit 1
+fi
+
 TS=$(date +%Y%m%dT%H%M%S)
 BACKUP_ROOT="${ROOT}/backups/applied-${TS}"
 mkdir -p "$BACKUP_ROOT"

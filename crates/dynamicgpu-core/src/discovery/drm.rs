@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::discovery::root::SystemRoot;
 use crate::discovery::sysfs;
 use crate::error::Result;
 use crate::types::{DrmCard, DrmConnector};
@@ -10,11 +11,18 @@ const DRI_DEV: &str = "/dev/dri";
 
 /// Discover DRM cards, connectors, and related render nodes.
 pub fn discover_drm() -> Result<Vec<DrmCard>> {
-    if !Path::new(DRM_CLASS).is_dir() {
+    discover_drm_at(&SystemRoot::live())
+}
+
+/// Same as [`discover_drm`], reading from the given root.
+pub fn discover_drm_at(root: &SystemRoot) -> Result<Vec<DrmCard>> {
+    let class = root.path(DRM_CLASS);
+    let pci_devices = root.path("/sys/bus/pci/devices");
+    if !class.is_dir() {
         return Ok(Vec::new());
     }
 
-    let names = sysfs::list_dir_names(DRM_CLASS)?;
+    let names = sysfs::list_dir_names(&class)?;
     let card_names: Vec<String> = names
         .iter()
         .filter(|n| n.starts_with("card") && !n.contains('-'))
@@ -23,11 +31,11 @@ pub fn discover_drm() -> Result<Vec<DrmCard>> {
 
     let mut cards = Vec::new();
     for card_name in card_names {
-        let card_path = Path::new(DRM_CLASS).join(&card_name);
+        let card_path = class.join(&card_name);
         let pci_address = resolve_pci_address(&card_path);
         let (vendor, device) = match &pci_address {
             Some(addr) => {
-                let pci = Path::new("/sys/bus/pci/devices").join(addr);
+                let pci = pci_devices.join(addr);
                 (
                     sysfs::read_u16_hex(pci.join("vendor")).ok(),
                     sysfs::read_u16_hex(pci.join("device")).ok(),
@@ -35,12 +43,12 @@ pub fn discover_drm() -> Result<Vec<DrmCard>> {
             }
             None => (None, None),
         };
-        let driver = pci_address.as_ref().and_then(|addr| {
-            sysfs::symlink_target_name(Path::new("/sys/bus/pci/devices").join(addr).join("driver"))
-        });
+        let driver = pci_address
+            .as_ref()
+            .and_then(|addr| sysfs::symlink_target_name(pci_devices.join(addr).join("driver")));
 
-        let connectors = discover_connectors(&card_name, &names)?;
-        let render_node = find_render_node(&card_name);
+        let connectors = discover_connectors(&class, &card_name, &names)?;
+        let render_node = find_render_node(root, &class, &card_name);
 
         cards.push(DrmCard {
             name: card_name,
@@ -72,11 +80,15 @@ fn resolve_pci_address(card_path: &Path) -> Option<String> {
     None
 }
 
-fn discover_connectors(card_name: &str, all_names: &[String]) -> Result<Vec<DrmConnector>> {
+fn discover_connectors(
+    class: &Path,
+    card_name: &str,
+    all_names: &[String],
+) -> Result<Vec<DrmConnector>> {
     let prefix = format!("{card_name}-");
     let mut connectors = Vec::new();
     for name in all_names.iter().filter(|n| n.starts_with(&prefix)) {
-        let path = Path::new(DRM_CLASS).join(name);
+        let path = class.join(name);
         let status = sysfs::read_optional(path.join("status"));
         let enabled = sysfs::read_optional(path.join("enabled"));
         let mode_count = sysfs::read_optional(path.join("modes"))
@@ -93,10 +105,10 @@ fn discover_connectors(card_name: &str, all_names: &[String]) -> Result<Vec<DrmC
     Ok(connectors)
 }
 
-fn find_render_node(card_name: &str) -> Option<String> {
+fn find_render_node(root: &SystemRoot, class: &Path, card_name: &str) -> Option<String> {
     // cardN does not reliably map to renderD(128+N). Match by PCI device instead.
-    let card_pci = fs::canonicalize(Path::new(DRM_CLASS).join(card_name).join("device")).ok()?;
-    let entries = fs::read_dir(DRM_CLASS).ok()?;
+    let card_pci = fs::canonicalize(class.join(card_name).join("device")).ok()?;
+    let entries = fs::read_dir(class).ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.starts_with("renderD") {
@@ -104,7 +116,7 @@ fn find_render_node(card_name: &str) -> Option<String> {
         }
         if let Ok(resolved) = fs::canonicalize(entry.path().join("device")) {
             if resolved == card_pci {
-                let dev = Path::new(DRI_DEV).join(&name);
+                let dev = root.path(DRI_DEV).join(&name);
                 if dev.exists() {
                     return Some(format!("/dev/dri/{name}"));
                 }
@@ -113,12 +125,4 @@ fn find_render_node(card_name: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// List `/dev/dri` node names if the directory exists.
-pub fn list_dri_nodes() -> Result<Vec<String>> {
-    if !Path::new(DRI_DEV).is_dir() {
-        return Ok(Vec::new());
-    }
-    sysfs::list_dir_names(DRI_DEV)
 }

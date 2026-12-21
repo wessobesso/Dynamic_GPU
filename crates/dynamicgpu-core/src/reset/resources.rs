@@ -306,11 +306,20 @@ pub fn investigate_resource_usage() -> Result<ResourceUsageReport> {
                 .into(),
         );
     }
-    if unreadable.iter().any(|p| p.comm.contains("kwin") || p.comm.contains("Xorg")) {
+    if unreadable
+        .iter()
+        .any(|p| p.comm.contains("kwin") || p.comm.contains("Xorg"))
+    {
         inspection_gaps.push(
             "KWin and SDDM Xorg file descriptors were not directly readable; nvidia-smi, KWin DBus, Xorg logs, and fuser were used instead."
                 .into(),
         );
+    }
+    if let Some(fuser) = crate::requirements::find("fuser").filter(|_| !command_exists("fuser")) {
+        inspection_gaps.push(format!(
+            "{}; only /proc scans were used.",
+            crate::requirements::missing_text(&fuser)
+        ));
     }
     if !command_exists("lsof") {
         inspection_gaps.push("lsof is not installed; fuser and /proc scans were used.".into());
@@ -396,11 +405,7 @@ pub fn analyze_dependencies(usage: &ResourceUsageReport) -> DependencyAnalysis {
 
     rendering.push(format!(
         "KWin compositor renderer: {} / {}",
-        usage
-            .kwin
-            .compositor_vendor
-            .as_deref()
-            .unwrap_or("unknown"),
+        usage.kwin.compositor_vendor.as_deref().unwrap_or("unknown"),
         usage
             .kwin
             .compositor_renderer
@@ -451,11 +456,7 @@ pub fn analyze_dependencies(usage: &ResourceUsageReport) -> DependencyAnalysis {
     for module in &usage.modules {
         modules.push(format!(
             "{} loaded={} refcnt={:?} holders={:?}: {}",
-            module.name,
-            module.loaded,
-            module.refcnt,
-            module.holders,
-            module.interpretation
+            module.name, module.loaded, module.refcnt, module.holders, module.interpretation
         ));
     }
 
@@ -466,12 +467,7 @@ pub fn analyze_dependencies(usage: &ResourceUsageReport) -> DependencyAnalysis {
                 .into(),
         );
     }
-    if usage
-        .kwin
-        .atomic_gpu0
-        .unwrap_or(false)
-        && usage.kwin.atomic_gpu1.unwrap_or(false)
-    {
+    if usage.kwin.atomic_gpu0.unwrap_or(false) && usage.kwin.atomic_gpu1.unwrap_or(false) {
         blockers.push(
             "KWin reports atomic modesetting on both GPU 0 and GPU 1, which indicates both DRM devices were opened by the compositor."
                 .into(),
@@ -637,9 +633,7 @@ pub fn resource_usage_text(usage: &ResourceUsageReport, analysis: &DependencyAna
     ));
     out.push_str(&format!(
         "Xwayland pid={:?} holds NVIDIA DRM={} mapped NVIDIA EGL={}\n",
-        usage.xwayland.pid,
-        usage.xwayland.holds_nvidia_drm_card,
-        usage.xwayland.mapped_nvidia_egl
+        usage.xwayland.pid, usage.xwayland.holds_nvidia_drm_card, usage.xwayland.mapped_nvidia_egl
     ));
 
     out.push_str("\n--- Audio ---\n");
@@ -662,10 +656,7 @@ pub fn resource_usage_text(usage: &ResourceUsageReport, analysis: &DependencyAna
     }
 
     out.push_str("\n--- Answer ---\n");
-    out.push_str(&format!(
-        "{}\n{}\n",
-        analysis.question, analysis.answer
-    ));
+    out.push_str(&format!("{}\n{}\n", analysis.question, analysis.answer));
     out.push_str("Blockers:\n");
     for b in &analysis.blockers {
         out.push_str(&format!("  - {b}\n"));
@@ -1032,9 +1023,10 @@ fn module_dependencies() -> Vec<ModuleDependency> {
 fn analyze_kwin(smi: &NvidiaSmiSnapshot, unreadable: &[UnreadableProcess]) -> KWinAnalysis {
     let pid = find_pid_by_comm("kwin_wayland");
     let info = kwin_support_information();
-    let listed = smi.processes.iter().find(|p| {
-        p.name.contains("kwin_wayland") || pid.map(|id| id == p.pid).unwrap_or(false)
-    });
+    let listed = smi
+        .processes
+        .iter()
+        .find(|p| p.name.contains("kwin_wayland") || pid.map(|id| id == p.pid).unwrap_or(false));
     let fd_inspection = if pid
         .map(|id| unreadable.iter().any(|u| u.pid == id))
         .unwrap_or(false)
@@ -1050,8 +1042,14 @@ fn analyze_kwin(smi: &NvidiaSmiSnapshot, unreadable: &[UnreadableProcess]) -> KW
     let vendor = extract_field(&info, "OpenGL vendor string:");
     let compositing = extract_field(&info, "Compositing Type:");
     let backend = extract_field(&info, "Name:");
-    let atomic_gpu0 = info.lines().find(|l| l.contains("Atomic Mode Setting on GPU 0:")).map(|l| l.contains("true"));
-    let atomic_gpu1 = info.lines().find(|l| l.contains("Atomic Mode Setting on GPU 1:")).map(|l| l.contains("true"));
+    let atomic_gpu0 = info
+        .lines()
+        .find(|l| l.contains("Atomic Mode Setting on GPU 0:"))
+        .map(|l| l.contains("true"));
+    let atomic_gpu1 = info
+        .lines()
+        .find(|l| l.contains("Atomic Mode Setting on GPU 1:"))
+        .map(|l| l.contains("true"));
 
     let uses_rendering = if vendor.as_deref() == Some("Intel") && listed.is_some() {
         "KWin compositing currently uses Intel/Mesa, but nvidia-smi still lists KWin as an NVIDIA C+G client. NVIDIA is not the primary renderer; it is still an opened secondary GPU.".into()
@@ -1129,10 +1127,7 @@ fn analyze_xorg(smi: &NvidiaSmiSnapshot) -> XorgAnalysis {
     }
 }
 
-fn analyze_xwayland(
-    processes: &[ProcessResourceUse],
-    maps: &[LibraryMapping],
-) -> XwaylandAnalysis {
+fn analyze_xwayland(processes: &[ProcessResourceUse], maps: &[LibraryMapping]) -> XwaylandAnalysis {
     let proc = processes.iter().find(|p| p.comm == "Xwayland");
     let pid = proc.map(|p| p.pid).or_else(|| find_pid_by_comm("Xwayland"));
     let mapped = pid
@@ -1154,7 +1149,8 @@ fn analyze_xwayland(
 }
 
 fn analyze_audio(processes: &[ProcessResourceUse], audio_paths: &[String]) -> AudioUsage {
-    let driver = sysfs::symlink_target_name(sysfs::pci_device_path(DEFAULT_AUDIO_PCI).join("driver"));
+    let driver =
+        sysfs::symlink_target_name(sysfs::pci_device_path(DEFAULT_AUDIO_PCI).join("driver"));
     let control = audio_paths.iter().find(|p| p.contains("controlC")).cloned();
     let mut pcm_status = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc/asound/card0") {
@@ -1185,7 +1181,11 @@ fn analyze_audio(processes: &[ProcessResourceUse], audio_paths: &[String]) -> Au
     let default_sink_is_nvidia = if wp_text.is_empty() {
         None
     } else {
-        Some(wp_text.lines().any(|l| l.contains('*') && l.to_ascii_lowercase().contains("nvidia")))
+        Some(
+            wp_text
+                .lines()
+                .any(|l| l.contains('*') && l.to_ascii_lowercase().contains("nvidia")),
+        )
     };
     AudioUsage {
         pci: DEFAULT_AUDIO_PCI.into(),
@@ -1197,7 +1197,8 @@ fn analyze_audio(processes: &[ProcessResourceUse], audio_paths: &[String]) -> Au
         pipewire_device_present,
         default_sink_is_nvidia,
         notes: vec![
-            "WirePlumber holds the NVIDIA HDMI control node even when PCM devices are closed.".into(),
+            "WirePlumber holds the NVIDIA HDMI control node even when PCM devices are closed."
+                .into(),
             "Audio dependency is independent of KWin scanout.".into(),
         ],
     }
@@ -1276,8 +1277,6 @@ fn read_uid(pid: u32) -> Option<String> {
 
 fn command_exists(name: &str) -> bool {
     std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-        })
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
         .unwrap_or(false)
 }

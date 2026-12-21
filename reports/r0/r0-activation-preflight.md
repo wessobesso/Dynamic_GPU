@@ -1,5 +1,7 @@
 # R0 activation preflight — STOP
 
+> **Historical document (status updated 2026-12-20).** The switching it plans or gates has since been carried out and verified on this machine, including guest GPU use. See the [verification record](../../docs/VERIFICATION.md).
+
 **Date:** 2026-12-17 ~19:45 EST  
 **Mode:** Phase 1 read-only  
 **Decision:** **STOP — do not activate**

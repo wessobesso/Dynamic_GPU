@@ -55,20 +55,90 @@ pub fn generate_flr_plan(gpu_pci: &str, audio_pci: &str) -> Result<FlrTestPlan> 
     let preflight = run_preflight(gpu_pci, audio_pci)?;
     let token = flr_confirmation_token(gpu_pci);
     let steps = vec![
-        step(1, OperationCategory::ReadOnly, "Capture complete baseline (PCI, drivers, DRM, nvidia-smi, kernel logs)", false),
-        step(2, OperationCategory::ReadOnly, "Confirm no NVIDIA applications or processes are using the GPU", false),
-        step(3, OperationCategory::ReadOnly, "Confirm the GPU is not driving an active display", false),
-        step(4, OperationCategory::ReadOnly, "Confirm no VM/VFIO is using either PCI function", false),
-        step(5, OperationCategory::ReadOnly, "Verify GPU and audio current driver bindings", false),
-        step(6, OperationCategory::HardwareChanging, "Unbind audio function if bound", true),
-        step(7, OperationCategory::HardwareChanging, "Unbind NVIDIA GPU from nvidia (only after DRM/modeset refcounts are zero)", true),
-        step(8, OperationCategory::HardwareChanging, "Set reset_method to flr exclusively and verify the value", true),
-        step(9, OperationCategory::HardwareChanging, "Execute exactly one sysfs PCI reset", true),
-        step(10, OperationCategory::ReadOnly, "Record reset result, PCI accessibility, and kernel messages", false),
-        step(11, OperationCategory::HardwareChanging, "Rebind NVIDIA GPU and idle DRM stack", true),
-        step(12, OperationCategory::ReadOnly, "Verify NVIDIA initialization, memory, telemetry, and GSP firmware separately", false),
-        step(13, OperationCategory::HardwareChanging, "Rebind audio function", true),
-        step(14, OperationCategory::ReadOnly, "Verify both PCI functions are operational", false),
+        step(
+            1,
+            OperationCategory::ReadOnly,
+            "Capture complete baseline (PCI, drivers, DRM, nvidia-smi, kernel logs)",
+            false,
+        ),
+        step(
+            2,
+            OperationCategory::ReadOnly,
+            "Confirm no NVIDIA applications or processes are using the GPU",
+            false,
+        ),
+        step(
+            3,
+            OperationCategory::ReadOnly,
+            "Confirm the GPU is not driving an active display",
+            false,
+        ),
+        step(
+            4,
+            OperationCategory::ReadOnly,
+            "Confirm no VM/VFIO is using either PCI function",
+            false,
+        ),
+        step(
+            5,
+            OperationCategory::ReadOnly,
+            "Verify GPU and audio current driver bindings",
+            false,
+        ),
+        step(
+            6,
+            OperationCategory::HardwareChanging,
+            "Unbind audio function if bound",
+            true,
+        ),
+        step(
+            7,
+            OperationCategory::HardwareChanging,
+            "Unbind NVIDIA GPU from nvidia (only after DRM/modeset refcounts are zero)",
+            true,
+        ),
+        step(
+            8,
+            OperationCategory::HardwareChanging,
+            "Set reset_method to flr exclusively and verify the value",
+            true,
+        ),
+        step(
+            9,
+            OperationCategory::HardwareChanging,
+            "Execute exactly one sysfs PCI reset",
+            true,
+        ),
+        step(
+            10,
+            OperationCategory::ReadOnly,
+            "Record reset result, PCI accessibility, and kernel messages",
+            false,
+        ),
+        step(
+            11,
+            OperationCategory::HardwareChanging,
+            "Rebind NVIDIA GPU and idle DRM stack",
+            true,
+        ),
+        step(
+            12,
+            OperationCategory::ReadOnly,
+            "Verify NVIDIA initialization, memory, telemetry, and GSP firmware separately",
+            false,
+        ),
+        step(
+            13,
+            OperationCategory::HardwareChanging,
+            "Rebind audio function",
+            true,
+        ),
+        step(
+            14,
+            OperationCategory::ReadOnly,
+            "Verify both PCI functions are operational",
+            false,
+        ),
     ];
 
     Ok(FlrTestPlan {
@@ -200,8 +270,11 @@ pub fn write_phase2_summary() -> Result<Phase2Summary> {
         ],
     };
     write_json(phase2_dir().join("phase2-summary.json"), &summary)?;
-    fs::write(phase2_dir().join("phase2-summary.txt"), summary_text(&summary))
-        .map_err(|e| Error::io(phase2_dir().join("phase2-summary.txt"), e))?;
+    fs::write(
+        phase2_dir().join("phase2-summary.txt"),
+        summary_text(&summary),
+    )
+    .map_err(|e| Error::io(phase2_dir().join("phase2-summary.txt"), e))?;
     Ok(summary)
 }
 
@@ -216,7 +289,10 @@ pub fn summary_text(summary: &Phase2Summary) -> String {
     out.push_str(&format!("Kernel: {}\n", summary.kernel_release));
     out.push_str(&format!(
         "NVIDIA driver: {}\n",
-        summary.nvidia_driver_version.as_deref().unwrap_or("unknown")
+        summary
+            .nvidia_driver_version
+            .as_deref()
+            .unwrap_or("unknown")
     ));
     out.push_str(&format!("GPU: {}\n\n", summary.gpu_pci));
     if let Some(caps) = &summary.capabilities {
@@ -271,7 +347,10 @@ pub fn summary_text(summary: &Phase2Summary) -> String {
 pub fn plan_text(plan: &FlrTestPlan) -> String {
     let mut out = String::new();
     out.push_str("=== FLR Test Plan (not executed) ===\n");
-    out.push_str(&format!("GPU: {}  Audio: {}\n", plan.gpu_pci, plan.audio_pci));
+    out.push_str(&format!(
+        "GPU: {}  Audio: {}\n",
+        plan.gpu_pci, plan.audio_pci
+    ));
     out.push_str(&format!("Method: {}\n", plan.method));
     out.push_str(&format!("Executable now: {}\n", plan.executable_now));
     out.push_str(&format!(

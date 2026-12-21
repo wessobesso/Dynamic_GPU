@@ -1,5 +1,7 @@
 # Configuration templates
 
+These templates belong to the reference laptop. Other computers use `dynamicgpu setup`, which needs no manual editing; see [INSTALL.md](INSTALL.md).
+
 DynamicGPU uses `@TOKEN@` placeholders for machine-specific values. Installation templates and report redactions are separate.
 
 The installed copies under `/etc`, `/boot`, and libvirt are independent of these files. Filling a template in the repository does not change a live system.
@@ -27,10 +29,10 @@ Replace every installation token before copying a template onto a host. Do not c
 
 ### Files that must be filled before install
 
-- `.phase4d-src/40_custom`
-- `.phase4d-src/dynamicgpu-vfio.conf`
-- `.phase4d-src/initrd/dynamicgpu-vfio-ids`
-- `.phase4d-src/initrd/dynamicgpu-vfio-verify`
+- `host/boot-isolation/40_custom`
+- `host/boot-isolation/dynamicgpu-vfio.conf`
+- `host/boot-isolation/initrd/dynamicgpu-vfio-ids`
+- `host/boot-isolation/initrd/dynamicgpu-vfio-verify`
 - `host/r0/udev/99-dynamicgpu-dri-intel.rules`
 - `nvpcf-proxy/phase-d/systemd/nvpcf-proxy.service`
 - `nvpcf-proxy/phase-d/dynamicgpu-win11.phase-d.proposed.xml`

@@ -16,7 +16,8 @@ pub enum GpuOwner {
 /// PCI address in domain:bus:device.function form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PciAddress {
-    pub domain: u16,
+    /// Wider than 16 bits: Intel VMD creates domains from `10000` upwards.
+    pub domain: u32,
     pub bus: u8,
     pub device: u8,
     pub function: u8,
@@ -27,8 +28,8 @@ impl PciAddress {
         // Accept "0000:02:00.0" or "02:00.0"
         let parts: Vec<&str> = s.split(':').collect();
         let (domain, bus_str, rest) = match parts.as_slice() {
-            [d, b, r] => (u16::from_str_radix(d, 16).ok()?, *b, *r),
-            [b, r] => (0u16, *b, *r),
+            [d, b, r] => (u32::from_str_radix(d, 16).ok()?, *b, *r),
+            [b, r] => (0u32, *b, *r),
             _ => return None,
         };
         let bus = u8::from_str_radix(bus_str, 16).ok()?;

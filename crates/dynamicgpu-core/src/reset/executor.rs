@@ -16,10 +16,13 @@ use crate::error::{Error, Result};
 
 use super::discovery::snapshot_function;
 use super::preflight::{run_preflight, PreflightReport};
-use super::recovery::{attempt_safe_recovery, bind_driver, unbind_driver, write_reset_method, RecoveryReport};
+use super::recovery::{
+    attempt_safe_recovery, bind_driver, unbind_driver, write_reset_method, RecoveryReport,
+};
 use super::verification::{scan_kernel_logs, verify_current_state, VerificationReport};
 use super::{
-    flr_confirmation_token, is_effective_root, KernelLogScan, OperationCategory, PciFunctionSnapshot,
+    flr_confirmation_token, is_effective_root, KernelLogScan, OperationCategory,
+    PciFunctionSnapshot,
 };
 
 #[derive(Debug, Clone)]
@@ -62,6 +65,19 @@ pub struct ExecuteResult {
     pub recovery: Option<RecoveryReport>,
     pub steps: Vec<String>,
     pub success: bool,
+}
+
+/// The last check before the hardware is touched: only a passed preflight
+/// lets the test go on. Otherwise the result says so and nothing is done.
+pub(crate) fn admit(preflight: PreflightReport, result: &mut ExecuteResult) -> bool {
+    let passed = preflight.passed && preflight.blockers.is_empty();
+    result.preflight = Some(preflight);
+    if !passed {
+        result.refused_reason = Some(
+            "Preflight failed. No unbind, reset_method change, or reset was performed.".into(),
+        );
+    }
+    passed
 }
 
 /// Execute exactly one FLR cycle after confirmation. Never executes a bus reset.
@@ -111,6 +127,13 @@ pub fn execute_flr_test(req: ExecuteRequest) -> Result<ExecuteResult> {
         success: false,
     };
 
+    // Like switching, a real reset needs a build made for hardware tests.
+    if !cfg!(feature = "physical-switching") {
+        result.refused_reason =
+            Some("This build cannot change devices, so no reset was performed.".into());
+        return Ok(result);
+    }
+
     if req.method != "flr" {
         result.refused_reason = Some(format!(
             "Reset method '{}' is not executable. Phase 2 hardware tests use FLR exclusively; bus reset is blocked.",
@@ -143,13 +166,7 @@ pub fn execute_flr_test(req: ExecuteRequest) -> Result<ExecuteResult> {
         return Ok(result);
     }
 
-    let preflight = run_preflight(&req.gpu_pci, &req.audio_pci)?;
-    let preflight_passed = preflight.passed;
-    result.preflight = Some(preflight);
-    if !preflight_passed {
-        result.refused_reason = Some(
-            "Preflight failed. No unbind, reset_method change, or reset was performed.".into(),
-        );
+    if !admit(run_preflight(&req.gpu_pci, &req.audio_pci)?, &mut result) {
         return Ok(result);
     }
 
@@ -222,7 +239,9 @@ pub fn execute_flr_test(req: ExecuteRequest) -> Result<ExecuteResult> {
         );
     }
 
-    result.steps.push("set reset_method to flr exclusively".into());
+    result
+        .steps
+        .push("set reset_method to flr exclusively".into());
     if let Err(e) = write_reset_method(&req.gpu_pci, "flr") {
         return fail_and_recover(
             result,
@@ -232,7 +251,8 @@ pub fn execute_flr_test(req: ExecuteRequest) -> Result<ExecuteResult> {
             original_reset_method.as_deref(),
         );
     }
-    let configured = sysfs::read_optional(sysfs::pci_device_path(&req.gpu_pci).join("reset_method"));
+    let configured =
+        sysfs::read_optional(sysfs::pci_device_path(&req.gpu_pci).join("reset_method"));
     result.reset_method_used = configured.clone();
     if configured.as_deref() != Some("flr") {
         return fail_and_recover(
@@ -293,7 +313,9 @@ pub fn execute_flr_test(req: ExecuteRequest) -> Result<ExecuteResult> {
         );
     }
     if let Err(e) = reload_nvidia_drm_stack(&mut result.steps) {
-        result.steps.push(format!("warning: nvidia_drm reload: {e}"));
+        result
+            .steps
+            .push(format!("warning: nvidia_drm reload: {e}"));
     }
     thread::sleep(Duration::from_secs(2));
 
@@ -353,8 +375,7 @@ fn fail_and_recover(
     )?);
     result.after_gpu = Some(snapshot_function(&result.gpu_pci));
     result.after_audio = Some(snapshot_function(&result.audio_pci));
-    result.verification_after =
-        verify_current_state(&result.gpu_pci, &result.audio_pci, None).ok();
+    result.verification_after = verify_current_state(&result.gpu_pci, &result.audio_pci, None).ok();
     Ok(result)
 }
 

@@ -10,6 +10,9 @@ default-run = "dynamicgpu"
 name = "dynamicgpu"
 path = "src/main.rs"
 
+[features]
+physical-switching = ["dynamicgpu-core/physical-switching"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true

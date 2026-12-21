@@ -1,5 +1,7 @@
 # HOST_OWNED transition plan (prepare only — not executed)
 
+> **Historical document (status updated 2026-12-20).** The switching it plans or gates has since been carried out and verified on this machine, including guest GPU use. See the [verification record](../../docs/VERIFICATION.md).
+
 **Date:** 2026-12-17 ~19:50 EST  
 **Mode:** discovery + preparation only  
 **Executed:** nothing (no reboot, logout, bind change, boot/R0/VM/NVPCF edits)
@@ -38,7 +40,7 @@
 
 ### Exact existing HOST_OWNED procedure
 
-From `docs/PHASE4_REVISED_ARCHITECTURE.md` and implemented GRUB/`mkinitcpio` assets:
+From `docs/history/PHASE4_REVISED_ARCHITECTURE.md` and implemented GRUB/`mkinitcpio` assets:
 
 1. Ensure no Windows VM is running (hold GPU).
 2. Reboot into **default** GRUB entry **`Arch Linux`** (`GRUB_DEFAULT=0`).
@@ -67,7 +69,7 @@ From `docs/PHASE4_REVISED_ARCHITECTURE.md` and implemented GRUB/`mkinitcpio` ass
 | `0000:02:00.0` | `nvidia` |
 | `0000:02:00.1` | `snd_hda_intel` |
 
-Evidence: `reports/phase4/linux-gpu-boot-verification.md` (prior successful Linux GPU boot). Image hashes have changed since that report (kernel `7.3.9-arch1-1`, images rebuilt **2026-12-17 07:18**); behavior is **expected by design**, not re-proven on this exact image pair in this task.
+Evidence: `docs/history/reports/phase4/linux-gpu-boot-verification.md` (prior successful Linux GPU boot). Image hashes have changed since that report (kernel `7.3.9-arch1-1`, images rebuilt **2026-12-17 07:18**); behavior is **expected by design**, not re-proven on this exact image pair in this task.
 
 ### Required NVIDIA device nodes (HOST_OWNED)
 

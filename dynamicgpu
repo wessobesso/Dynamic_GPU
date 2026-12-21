@@ -1,0 +1,321 @@
+#!/bin/sh
+# Opens the DynamicGPU menu:  ./dynamicgpu   (or  sudo ./dynamicgpu  to change the GPU)
+#
+# 1. Finds the program: this folder's build from source, or else the
+#    installed package, which needs no build tools.
+# 2. Builds from source only if there is no build, or a normal build is older
+#    than the code. A hardware test build is never rebuilt or replaced. Never
+#    as root.
+# 3. If the build tools are missing and there is nothing to start, offers to
+#    install them with pacman. Never updates the system.
+# 4. Starts the menu, which checks everything the program itself needs
+#    (crates/dynamicgpu-core/src/requirements.rs).
+set -eu
+cd "$(dirname "$0")"
+program=target/release/dynamicgpu
+packaged=${DYNAMICGPU_PACKAGED:-/usr/bin/dynamicgpu}    # replaceable for tests
+os_release=${DYNAMICGPU_OS_RELEASE:-/etc/os-release}   # replaceable for tests
+sysroot=${DYNAMICGPU_SYSROOT:-}  # for tests: a fake system for pacman's files
+upgrade="sudo pacman -Syu"
+
+say() { printf '%s\n' "$@"; }
+
+is_test_build() {
+    case "$("$program" --version 2>/dev/null)" in
+        *"hardware test build"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_stale() {
+    [ -n "$(find Cargo.toml Cargo.lock crates host/desktop host/libvirt -newer "$program" -print 2>/dev/null | head -n 1)" ]
+}
+
+is_arch() {
+    while IFS='=' read -r key value; do
+        case "$key" in ID | ID_LIKE)
+            for word in $(printf '%s' "$value" | tr -d '"'); do
+                [ "$word" = arch ] && return 0
+            done ;;
+        esac
+    done < "$os_release"
+    return 1
+}
+
+# rustup's cargo exists even without a toolchain, so it has to run.
+has_rust() { cargo --version >/dev/null 2>&1; }
+# rustup and the rust package conflict, so rustup is left to the user.
+needs_rustup() { ! has_rust && command -v rustup >/dev/null 2>&1; }
+
+missing_tools() {
+    has_rust || needs_rustup || printf 'cargo:rust:builds DynamicGPU from source\n'
+    command -v cc >/dev/null 2>&1 || printf 'cc:gcc:links the program\n'
+}
+
+build_tools_missing() { [ -n "$(missing_tools)" ] || needs_rustup; }
+
+# shellcheck disable=SC2046,SC2005  # joins the names with single spaces
+packages() { echo $(missing_tools | cut -d: -f2); }
+
+trim() {
+    trimmed=$1
+    trimmed=${trimmed#"${trimmed%%[![:space:]]*}"}
+    trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
+}
+
+# One file of pacman.conf ($1, include depth $2), read as pacman reads it
+# (the same rules as pacman_db in requirements.rs). Prints the DBPath and
+# RootDir settings of [options] as "Key=value" lines; a line "!reason" means
+# pacman would refuse the file. $section is shared with included files, as in
+# pacman. ("local" is not POSIX, but every /bin/sh on Arch has it.)
+conf_file() {
+    local line n key value has_value at file found saved_ifs
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then say "!${1#"$sysroot"} cannot be read"; return 1; fi
+    n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        trim "$line"
+        line=$trimmed
+        case "$line" in
+            "" | "#"*) continue ;;
+            "["*"]") section=${line#[}; section=${section%]}; continue ;;
+        esac
+        trim "${line%%=*}"; key=$trimmed
+        case "$line" in
+            *=*) trim "${line#*=}"; value=$trimmed; has_value=1 ;;
+            *) value=""; has_value="" ;;
+        esac
+        at="${1#"$sysroot"}, line $n"
+        if [ "$key" = Include ]; then
+            if [ -z "$has_value" ]; then say "!$at: Include needs a value"; return 1; fi
+            if [ "$2" -ge 10 ]; then say "!pacman.conf includes files too deeply"; return 1; fi
+            case "$value" in /*) ;; *) say "!$at: Include $value is a relative path"; return 1 ;; esac
+            case "${value%/*}" in *[*?[]*) say "!$at: Include $value uses a pattern DynamicGPU does not follow"; return 1 ;; esac
+            case "${value##*/}" in *"["*) say "!$at: Include $value uses a pattern DynamicGPU does not follow"; return 1 ;; esac
+            found=""
+            saved_ifs=$IFS
+            IFS=""  # wildcards, but no splitting at spaces
+            for file in "$sysroot"$value; do
+                IFS=$saved_ifs
+                [ -e "$file" ] || continue
+                found=1
+                [ -f "$file" ] || continue  # pacman reads a folder as an empty file
+                conf_file "$file" $(($2 + 1)) || return 1
+            done
+            IFS=$saved_ifs
+            if [ -z "$found" ]; then say "!$at: $value cannot be read"; return 1; fi
+            continue
+        fi
+        if [ -z "$section" ]; then say "!$at: a setting outside any section"; return 1; fi
+        [ "$section" = options ] || continue
+        case "$key" in DBPath | RootDir) ;; *) continue ;; esac
+        [ -n "$has_value" ] || continue  # an unknown flag to pacman
+        if [ -z "$value" ]; then say "!$at: $key has no value"; return 1; fi
+        say "$key=$value"
+    done < "$1"
+}
+
+# pacman's database folder, read from pacman.conf as pacman reads it (the
+# same rules as pacman_db in requirements.rs). Sets $db, or else $why.
+find_db() {
+    db="" why="" dbpath="" rootdir="" section=""
+    settings=$(conf_file "$sysroot/etc/pacman.conf" 0 || true)
+    while IFS= read -r setting; do
+        case "$setting" in
+            "!"*) why=${setting#!}; return ;;
+            DBPath=*) [ -n "$dbpath" ] || dbpath=${setting#DBPath=} ;;
+            RootDir=*) [ -n "$rootdir" ] || rootdir=${setting#RootDir=} ;;
+        esac
+    done <<SETTINGS
+$settings
+SETTINGS
+    if [ -n "$dbpath" ]; then db=$dbpath
+    elif [ -n "$rootdir" ]; then db="${rootdir%/}/var/lib/pacman/"
+    else db=/var/lib/pacman/
+    fi
+    case "$db" in
+        /*) ;;
+        *) why="pacman.conf sets the database folder to \"$db\", a relative path, so it depends on where pacman is started"; db="" ;;
+    esac
+}
+
+# pacman's package lists: "missing", "old" (more than a week), "unknown:why"
+# (they could not be looked at) or nothing.
+lists() {
+    find_db
+    if [ -z "$db" ]; then echo "unknown:$why"; return; fi
+    sync="${db%/}/sync"
+    if [ ! -e "$sysroot$db" ]; then echo "unknown:pacman's database $db cannot be reached"
+    elif [ ! -d "$sysroot$db" ]; then echo "unknown:pacman's database $db is not a folder"
+    elif [ ! -e "$sysroot$sync" ]; then echo missing
+    elif [ ! -r "$sysroot$sync" ] || [ ! -x "$sysroot$sync" ]; then echo "unknown:$sync cannot be read"
+    elif [ -z "$(find "$sysroot$sync" -name '*.db' 2>/dev/null | head -n 1)" ]; then echo missing
+    elif [ -z "$(find "$sysroot$sync" -name '*.db' -mtime -8 2>/dev/null | head -n 1)" ]; then echo old
+    fi
+}
+
+# The lock file, if pacman's database is known and the file is there.
+lock() {
+    find_db
+    [ -n "$db" ] && [ -e "$sysroot${db%/}/db.lck" ] && echo "${db%/}/db.lck"
+    return 0
+}
+
+pacman_state() {
+    state=$(lists)
+    case "$state" in
+        missing) say "pacman has no package lists, so it cannot find any package. Update the system first: $upgrade" ;;
+        old) say "pacman's package lists are more than a week old. If installing fails, update the system first: $upgrade" ;;
+        unknown:*) say "Could not check pacman's package lists: ${state#unknown:}. pacman reports problems itself." ;;
+    esac
+    held=$(lock)
+    if [ -n "$held" ]; then
+        say "Another pacman is running ($held exists). Wait for it to finish. If none is running, only then remove it: sudo rm $held"
+    fi
+}
+
+# The usual causes, from pacman's error output in $1 (as in requirements.rs).
+explain() {
+    found=""
+    if grep -qE 'target not found|database file for' "$1"; then
+        say "  - pacman does not know a package. Its package lists are probably outdated or missing. Update the system, then try again: $upgrade"; found=1
+    fi
+    if grep -qE 'failed retrieving file|error 404|returned error: 404' "$1"; then
+        say "  - A download failed. Usually the package lists are outdated, so the mirrors no longer have those versions: $upgrade"; found=1
+    fi
+    if grep -q 'unable to lock database' "$1"; then
+        say "  - Another pacman is running. Wait for it to finish."; found=1
+    fi
+    if grep -qE 'signature from|PGP signature|unknown trust|keyring' "$1"; then
+        say "  - The package signing keys are outdated. On Arch Linux: sudo pacman -Sy archlinux-keyring && sudo pacman -Su"; found=1
+    fi
+    if grep -qE 'a password is required|incorrect password|not in the sudoers file|not allowed to execute' "$1"; then
+        say "  - Permission was denied."; found=1
+    fi
+    [ -n "$found" ]
+}
+
+install_tools() {
+    tmp=$(mktemp -d)
+    # pacman's errors go to the screen as they come and to a file, to find the cause.
+    # shellcheck disable=SC2046  # one word per package
+    { { sudo pacman -S --needed $(packages) 3>&- || echo "$?" > "$tmp/failed"; } 2>&1 1>&3 3>&- | tee "$tmp/errors" >&2; } 3>&1
+    explained=""
+    if [ -e "$tmp/failed" ]; then
+        say "" "The installation failed (pacman ended with status $(cat "$tmp/failed"))."
+        explain "$tmp/errors" && explained=1
+    fi
+    rm -rf "$tmp"
+    if [ -n "$(missing_tools)" ]; then
+        say "" "Still missing: $(packages)" "Install by hand: sudo pacman -S --needed $(packages)"
+        [ -z "$explained" ] && say "If pacman cannot find a package, update the system first: $upgrade"
+        exit 1
+    fi
+    say "" "The build tools are installed."
+}
+
+# Shown only when there is nothing to start and nothing to build with.
+build_tools_setup() {
+    if [ ! -r "$os_release" ] || ! is_arch; then
+        say "DynamicGPU - Initial Setup" "" "DynamicGPU supports only Arch-based distributions. Nothing was changed."
+        exit 1
+    fi
+    if needs_rustup; then
+        say "DynamicGPU - Initial Setup" "" "DynamicGPU has to be built from source once, and rustup has no Rust toolchain yet." \
+            "Run: rustup default stable" "Then start ./dynamicgpu again."
+        [ -n "$(missing_tools)" ] && say "Also needed: sudo pacman -S --needed $(packages)"
+        exit 1
+    fi
+    while :; do
+        [ -z "$(missing_tools)" ] && return 0
+        say "DynamicGPU - Initial Setup" "" "DynamicGPU has to be built from source once, and the tools for that are missing." \
+            "An installed DynamicGPU package would need none of them." "" "Missing:"
+        missing_tools | while IFS=: read -r tool package why; do
+            say "  [x] $tool (package $package): $why"
+        done
+        problem=""
+        command -v pacman >/dev/null 2>&1 || problem="pacman was not found"
+        [ -z "$problem" ] && [ "$(lists)" = missing ] && problem="pacman has no package lists yet"
+        [ -z "$problem" ] && [ -n "$(lock)" ] && problem="another pacman is running"
+        [ -z "$problem" ] && ! command -v sudo >/dev/null 2>&1 && problem="this needs root, and sudo is missing"
+        say "" "Would you like DynamicGPU to install them?" ""
+        if [ -n "$problem" ]; then say "1. Install missing dependencies (not possible: $problem)"; else say "1. Install missing dependencies"; fi
+        say "2. Show installation commands" "3. Exit" ""
+        printf 'Selection: '
+        read -r choice || exit 1
+        command="sudo pacman -S --needed $(packages)"
+        case "$choice" in
+            1)
+                if [ -n "$problem" ]; then
+                    say "" "Cannot install from here: $problem."
+                    pacman_state
+                    say "Run as root: pacman -S --needed $(packages)"
+                    exit 1
+                fi
+                say "" "These packages will be installed with pacman: $(packages)" \
+                    "They are needed only to build DynamicGPU from source, not to run it." \
+                    "Command: $command" "Nothing else is installed or changed. pacman shows its own summary first."
+                pacman_state
+                printf 'Type "yes" to continue: '
+                read -r answer || exit 1
+                if [ "$answer" != yes ]; then say "Cancelled. Nothing was installed."; exit 1; fi
+                install_tools
+                return 0 ;;
+            2) say "" "To install the build tools, run:" "  $command" ""
+               pacman_state
+               say "Or build a package on a computer that has them (cd packaging/arch && makepkg)," \
+                   "and install the dynamicgpu-*.pkg.tar.zst file here with: sudo pacman -U <file>" ""
+               exit 0 ;;
+            3) exit 0 ;;
+            *) say "" "Please type 1, 2 or 3." "" ;;
+        esac
+    done
+}
+
+start() {
+    run=$1
+    shift
+    exec "$run" menu "$@"
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+    # Building as root would leave files the user cannot change.
+    if [ -x "$program" ]; then
+        is_stale && say "Note: this build is older than the code."
+        start "$program" "$@"
+    fi
+    if [ -x "$packaged" ]; then
+        say "Using the installed package ($packaged)."
+        start "$packaged" "$@"
+    fi
+    say "There is no build yet. Run it once without sudo: ./dynamicgpu" >&2
+    exit 1
+fi
+
+if [ -x "$program" ] && is_test_build; then
+    if is_stale; then
+        say "Note: this hardware test build is older than the code. It is kept as it is." \
+            "To update it: cargo build --release --features physical-switching"
+    fi
+    start "$program" "$@"
+fi
+if [ -x "$program" ] && ! is_stale; then
+    start "$program" "$@"
+fi
+if build_tools_missing; then
+    if [ -x "$program" ]; then
+        say "Note: the build tools are missing, so the existing, older build is used."
+        start "$program" "$@"
+    fi
+    if [ -x "$packaged" ]; then
+        say "Using the installed package ($packaged). It needs no build tools."
+        start "$packaged" "$@"
+    fi
+    build_tools_setup
+fi
+say "Building DynamicGPU from source (normal build). The first time this downloads libraries and takes a few minutes."
+if ! cargo build --release --quiet --package dynamicgpu-cli || [ ! -x "$program" ]; then
+    say "" "The build failed. See the messages above. Nothing else was changed." >&2
+    exit 1
+fi
+start "$program" "$@"

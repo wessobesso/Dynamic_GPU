@@ -1,80 +1,79 @@
 # DynamicGPU
 
-Modern, dynamically switchable GPU ownership for Linux — targeting NVIDIA GPU passthrough between Arch Linux (KDE Plasma / Wayland) and a Windows 11 VM **without reboot or desktop logout**.
+DynamicGPU moves a graphics card between Linux and a virtual machine, **without a restart or logout**. It is for computers with two GPUs running Arch Linux: one GPU keeps the desktop running while the other one moves.
 
-**Current phase: Phase 2 — Reset Diagnostics.**  
-Phase 1 discovery remains available and read-only.
+## Status
 
-## Target platform (initial)
+| | State |
+| --- | --- |
+| Software | Feature-complete for Intel, AMD and NVIDIA |
+| Simulated tests | Pass |
+| Physically verified | **One laptop, with the older scripts only** |
 
-| Component | Value |
-|---|---|
-| Laptop | Lenovo Legion 5 16IAX10 |
-| CPU | Intel Core Ultra 9 275HX |
-| iGPU | Intel Graphics |
-| dGPU | NVIDIA GeForce RTX 5060 Laptop (Blackwell GB206M) |
-| Host | Arch Linux, KDE Plasma, Wayland |
-| Guest | Windows 11 via KVM/QEMU/libvirt + VFIO + Looking Glass |
+The program in this repository has never moved a real GPU. Normal builds can check a computer but cannot switch. On the [reference laptop](docs/VERIFICATION.md) (Intel + NVIDIA RTX 5060), switching, GPU use in Windows and performance were verified with the scripts in `reports/r0/`. Those scripts work only on that laptop.
 
-## What works now
+| Primary GPU | Implemented | Simulated | Physically verified |
+| --- | --- | --- | --- |
+| [NVIDIA](docs/NVIDIA_SWITCHING.md) | Yes | Yes | Scripts only, one GPU |
+| [AMD](docs/AMD_SWITCHING.md) | Yes | Yes | No |
+| [Intel Arc](docs/INTEL_SWITCHING.md) | Yes | Yes | No |
 
-**Phase 1 (read-only):** PCI, IOMMU, reset capability advertisement, NVIDIA, DRM.
+The computer and the host GPU can be from any of these vendors, in any mix except two NVIDIA GPUs.
 
-**Phase 2:** reset discovery, preflight, FLR planning, verification, reporting.  
-Hardware FLR is implemented but requires `--confirm`, root, and a passing preflight.  
-Bus reset is inspect-only.
-
-## Build
+## Start
 
 ```bash
 cargo build --release
+target/release/dynamicgpu discover    # what was found
+target/release/dynamicgpu check       # what fits, and what blocks switching
+target/release/dynamicgpu setup       # what is missing
 ```
 
-Binary: `target/release/dynamicgpu`
+These commands only read. Building from source needs `rust` (or `rustup`) and `gcc`; an installed package does not. See the [requirements](docs/INSTALL.md#requirements), then continue with [installation and configuration](docs/INSTALL.md).
 
-## Usage
+For a simple menu, run `./dynamicgpu` in the project folder. See [the menu](docs/USAGE.md#menu).
+
+## Limits
+
+- Exactly two GPUs, Arch-based systems, and KDE Plasma on Wayland.
+- Screens must be connected to the host GPU.
+- Some GPUs do not recover after a VM. Known cases are [refused or come with a warning](docs/COMPATIBILITY.md#4-gpu-vendors).
+- Unclear or unsupported hardware is refused, not guessed.
+- An update of the kernel, GPU driver or firmware requires the hardware to be verified again.
+
+## Documentation
+
+| Document | Content |
+| --- | --- |
+| [INSTALL](docs/INSTALL.md) | Requirements, setup, removal, hardware test build |
+| [USAGE](docs/USAGE.md) | Commands, refusals, troubleshooting, safety |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | Design, safety rules and roadmap |
+| [COMPATIBILITY](docs/COMPATIBILITY.md) | Hardware combinations and physical tests |
+| [VERIFICATION](docs/VERIFICATION.md) | What has been proven on real hardware |
+
+Older phase documents and research reports are kept in [docs/history](docs/history/README.md). `nvpcf-proxy/` holds separate, optional fixes for NVIDIA laptops in a Windows guest.
+
+## Development
 
 ```bash
-# Phase 1
-dynamicgpu status
-dynamicgpu inspect
-dynamicgpu diagnostics
-
-# Phase 2 (read-only unless confirmed)
-dynamicgpu reset capabilities
-dynamicgpu reset preflight
-dynamicgpu reset test --method flr
-dynamicgpu reset verify
-dynamicgpu reset report
+cargo test --workspace
 ```
 
-Confirmed FLR, only after preflight passes:
-
-```bash
-sudo dynamicgpu reset test --method flr --confirm RESET-FLR-0000:02:00.0
-```
-
-## Project layout
+The tests use simulated computers and never change a device. They do not read the package database or the list of running programs. The command-line tests run only commands that stop before reading the hardware.
 
 ```text
-DynamicGPU/
-├── crates/dynamicgpu-core/src/reset/   # Phase 2 subsystem
-├── crates/dynamicgpu-cli/
-├── docs/
-└── reports/phase2/
+crates/dynamicgpu-core/   discovery, selection, switching, setup
+crates/dynamicgpu-cli/    the dynamicgpu command and its tests
+dynamicgpu                the menu launcher
+host/desktop/, host/libvirt/   the files that setup installs
+host/r0/                  setup of the reference laptop
+host/boot-isolation/      optional boot-time isolation (reference laptop)
+nvpcf-proxy/, artifacts/  optional guest fixes for NVIDIA laptops
+packaging/arch/           package recipe
+reports/r0/               the verified scripts (reference laptop only)
+docs/                     current documentation; docs/history/ is the archive
 ```
 
-## Development phases
+## License
 
-1. Hardware Discovery  
-2. **Reset Diagnostics** ← current  
-3. Dynamic Driver Binding (`nvidia` ↔ `vfio-pci`)  
-4. KDE Wayland Integration  
-5. Windows VM Integration  
-6. Looking Glass  
-7. Unified CLI + KDE GUI  
-
-## Safety
-
-Read-only commands never unbind, reset, or unload drivers.  
-The confirmed FLR path never kills processes, never retries a failed reset, never falls back to bus reset, and never reboots the laptop.
+MIT. See the `LICENSE` file; the package installs it to `/usr/share/licenses/dynamicgpu/`.

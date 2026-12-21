@@ -11,7 +11,7 @@
 | B | Protocol + architecture + safety docs | **Done** (docs in `docs/NVPCF_*.md`) |
 | C | Simulated mailbox prototype (no physical EC/GPU) | **In tree** (`nvpcf-proxy/`) — host-side fixture tests only |
 | D | DynamicGPU / libvirt integration + ownership gates | In-tree design (XML/units/daemon); **not applied** on host |
-| E | Guest validation against Code 31 / Code 43 / switching | Not started |
+| E | Guest validation against Code 31 / Code 43 / switching | Guest GPU use, benchmarking and runtime switching verified by the project owner; NVPCF-specific checks (E1–E3, E7) not recorded |
 
 ## Phase A — Investigation
 
@@ -122,7 +122,7 @@
 | E1 | `ACPI\NVDA0820\NPCF` ProblemCode 0, service `nvpcf` running |
 | E2 | Daemon log shows SNAP during DSM activity |
 | E3 | Returned budgets match fixture/live allowlist |
-| E4 | RTX 5060 not Code 43 |
+| E4 | RTX 5060 not Code 43 — **met**: the owner verified and benchmarked the GPU in the guest |
 | E5 | Reboot to Linux GPU mode works; proxy quiesces |
 | E6 | Reboot to VM mode works; VFIO exclusive |
 | E7 | Proxy cannot open NVIDIA device nodes while VFIO-bound |

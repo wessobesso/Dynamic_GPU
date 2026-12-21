@@ -1,5 +1,7 @@
 # Experiment plan: NVIDIA → unbound → NVIDIA (host only)
 
+> **Historical document (status updated 2026-12-20).** The switching it plans or gates has since been carried out and verified on this machine, including guest GPU use. See the [verification record](../../docs/VERIFICATION.md).
+
 **Date:** 2026-12-18  
 **Updated:** 2026-12-18 — CONDITIONAL PASS + final safety corrections (WP AND-match, bounded unbind helper)  
 **Mode:** design only — **NOT EXECUTED**  

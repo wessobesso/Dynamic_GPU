@@ -1,5 +1,7 @@
 # Phase 4D implementation runbook
 
+> **Historical document (status updated 2026-12-20).** Runtime switching is now verified on this machine, so this boot-time design is an optional fallback. Guest GPU use and performance are also verified. See the [verification record](VERIFICATION.md).
+
 **Generated:** 2026-12-16  
 **Mode:** final implementation readiness. Read-only inspection of the live host.  
 **Host changes:** none  
@@ -7,7 +9,7 @@
 **GRUB regenerated:** no  
 **Reboot:** no  
 
-This runbook is the exact later procedure for `docs/PHASE4C_DETERMINISTIC_BOOT_DESIGN.md`, after the Phase 4B findings in `reports/phase4/boot-isolation-audit.md`. It does not authorize applying any step.
+This runbook is the exact later procedure for `docs/history/PHASE4C_DETERMINISTIC_BOOT_DESIGN.md`, after the Phase 4B findings in `docs/history/reports/phase4/boot-isolation-audit.md`. It does not authorize applying any step.
 
 ## Verdict
 

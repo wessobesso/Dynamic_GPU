@@ -1,5 +1,7 @@
 # R0 — Configuration implemented (not activated)
 
+> **Historical document (status updated 2026-12-20).** The switching it plans or gates has since been carried out and verified on this machine, including guest GPU use. See the [verification record](../../docs/VERIFICATION.md).
+
 **Date:** 2026-12-17 19:32–19:39 EST  
 **Status:** **IMPLEMENTED / NOT ACTIVATED / NOT PROVEN**  
 **Authority:** GO from `reports/r0/intel-only-session-audit.md`  

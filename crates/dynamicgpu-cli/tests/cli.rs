@@ -1,0 +1,98 @@
+//! The commands people type. Compiled only for builds that cannot change devices.
+#![cfg(not(feature = "physical-switching"))]
+
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+/// The real program always reads the real computer. These tests therefore run
+/// only commands that stop before hardware discovery, which would scan the
+/// process list and the package database. What lies beyond is tested on
+/// simulated computers in dynamicgpu-core.
+fn dynamicgpu(args: &[&str]) -> Command {
+    let stops_early = args.contains(&"--help")
+        || args
+            .first()
+            .is_some_and(|a| ["vm-guard", "logs"].contains(a))
+        || (args.first().is_some_and(|a| a.starts_with("switch-to")) && !args.contains(&"--check"))
+        || (args.len() == 1 && ["vm", "host", "config", "inspect"].contains(&args[0]));
+    assert!(stops_early, "{args:?} would read the real computer");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dynamicgpu"));
+    command.args(args);
+    command
+}
+
+fn run(args: &[&str]) -> Output {
+    dynamicgpu(args).output().unwrap()
+}
+
+fn error(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn normal_builds_refuse_to_switch() {
+    for command in ["switch-to-vm", "switch-to-host"] {
+        let output = run(&[command]);
+        assert!(!output.status.success());
+        assert!(
+            error(&output).contains("cannot change devices"),
+            "{command}"
+        );
+        // The option that allows unverified hardware does not even exist.
+        assert!(error(&run(&[command, "--trial"])).contains("unexpected argument"));
+    }
+}
+
+#[test]
+fn every_advertised_command_has_help() {
+    let help = String::from_utf8(run(&["--help"]).stdout).unwrap();
+    for command in [
+        "status",
+        "discover",
+        "roles",
+        "check",
+        "setup",
+        "switch-to-vm",
+        "switch-to-host",
+        "menu",
+        "sleep",
+        "logs",
+        "capture",
+    ] {
+        assert!(help.contains(&format!("\n  {command} ")), "{command}");
+        assert!(run(&[command, "--help"]).status.success(), "{command}");
+    }
+    for gone in ["vm", "host", "config", "inspect"] {
+        assert!(!run(&[gone]).status.success(), "{gone}");
+    }
+}
+
+#[test]
+fn libvirt_gets_an_answer_for_every_vm() {
+    for (definition, allowed) in [
+        ("<domain><devices/></domain>", true),
+        ("<hostdev type='pci'>unreadable</hostdev>", false),
+    ] {
+        let mut child = dynamicgpu(&["vm-guard"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(definition.as_bytes()).unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.success(), allowed);
+        assert_eq!(error(&output).is_empty(), allowed);
+    }
+}
+
+/// The check itself is tested in dynamicgpu-core
+/// (`a_check_without_confirmed_roles_creates_nothing`).
+#[test]
+fn logs_without_a_state_folder_create_nothing() {
+    let dir = std::env::temp_dir().join(format!("dynamicgpu-cli-{}", std::process::id()));
+    let output = run(&["logs", "--state-dir", dir.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no switch logs"));
+    assert!(!dir.exists());
+}

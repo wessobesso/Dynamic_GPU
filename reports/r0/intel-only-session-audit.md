@@ -1,5 +1,7 @@
 # R0 — Read-only Intel-only session audit
 
+> **Historical document (status updated 2026-12-20).** The switching it plans or gates has since been carried out and verified on this machine, including guest GPU use. See the [verification record](../../docs/VERIFICATION.md).
+
 **Generated:** 2026-12-17 19:26–19:30 EST  
 **Mode:** read-only (no config, bind, unbind, reset, module, VM, or NVMe changes)  
 **Architecture target:** Intel-only compositor + NVIDIA render broker + exclusive PCI handoff  

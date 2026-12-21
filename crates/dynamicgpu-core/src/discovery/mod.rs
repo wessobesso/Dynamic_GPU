@@ -13,10 +13,12 @@ pub mod host;
 pub mod iommu;
 pub mod nvidia;
 pub mod pci;
+pub mod root;
 pub mod sysfs;
 
-pub use drm::discover_drm;
+pub use drm::{discover_drm, discover_drm_at};
 pub use host::discover_host;
-pub use iommu::discover_iommu_groups;
+pub use iommu::{discover_iommu_groups, discover_iommu_groups_at};
 pub use nvidia::discover_nvidia;
 pub use pci::{discover_display_gpus, discover_pci_device, list_pci_addresses};
+pub use root::SystemRoot;

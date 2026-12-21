@@ -1,0 +1,14 @@
+# Stable names for the GPU that runs the desktop.
+# Written by "dynamicgpu setup install"; removed by "dynamicgpu setup remove".
+#
+# Matches the PCI address, because both GPUs may be the same model, and the model,
+# because addresses can shift when a card is added. Without a match the desktop
+# starts as it would without DynamicGPU.
+# Names in /dev/dri/by-path contain ":", which KWIN_DRM_DEVICES treats as a separator.
+
+ACTION=="remove", GOTO="dynamicgpu_host_gpu_end"
+
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="@HOST_BDF@", ATTRS{vendor}=="@HOST_VENDOR@", ATTRS{device}=="@HOST_DEVICE@", SYMLINK+="dri/host-card"
+SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", KERNELS=="@HOST_BDF@", ATTRS{vendor}=="@HOST_VENDOR@", ATTRS{device}=="@HOST_DEVICE@", SYMLINK+="dri/host-render"
+
+LABEL="dynamicgpu_host_gpu_end"

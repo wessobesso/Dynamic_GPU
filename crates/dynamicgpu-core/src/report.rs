@@ -123,10 +123,7 @@ impl DiagnosticReport {
             "Session: {}  Wayland: {}  KWIN_DRM_DEVICES: {}\n\n",
             self.host.session_type.as_deref().unwrap_or("unset"),
             self.host.wayland_display.as_deref().unwrap_or("unset"),
-            self.host
-                .kwin_drm_devices
-                .as_deref()
-                .unwrap_or("unset")
+            self.host.kwin_drm_devices.as_deref().unwrap_or("unset")
         ));
 
         out.push_str("--- GPU Targets ---\n");
@@ -221,10 +218,7 @@ impl DiagnosticReport {
         out.push_str(&format!(
             "module_loaded={}  version={}\n",
             self.nvidia.module_loaded,
-            self.nvidia
-                .module_version
-                .as_deref()
-                .unwrap_or("(none)")
+            self.nvidia.module_version.as_deref().unwrap_or("(none)")
         ));
         if let Some(v) = &self.nvidia.proc_version {
             out.push_str(&format!("proc: {v}\n"));
@@ -474,8 +468,8 @@ fn build_unknowns(
                 .unwrap_or_default()
         ),
         why_it_matters: "Automated handoff depends on a reliable reset path.".into(),
-        how_to_resolve: "Phase 2: execute controlled reset tests with validation after each method."
-            .into(),
+        how_to_resolve:
+            "Phase 2: execute controlled reset tests with validation after each method.".into(),
     });
 
     u.push(UnknownItem {
@@ -501,8 +495,8 @@ fn build_unknowns(
         ),
         why_it_matters: "Required for unrestricted NVIDIA desktop use plus detach without logout."
             .into(),
-        how_to_resolve: "Phase 4: investigate KWin DRM device management against this dual-GPU setup."
-            .into(),
+        how_to_resolve:
+            "Phase 4: investigate KWin DRM device management against this dual-GPU setup.".into(),
     });
 
     if nvidia.module_loaded && nvidia.device_nodes_present.is_empty() {
@@ -525,11 +519,12 @@ fn build_unknowns(
         u.push(UnknownItem {
             topic: "VFIO stack readiness".into(),
             detail: "vfio-pci is not present as a loaded PCI driver.".into(),
-            why_it_matters: "Phase 3+ binding requires vfio-pci (and typically vfio, vfio_iommu_type1)."
-                .into(),
-            how_to_resolve: "Install/load vfio modules when entering Phase 3; do not bind devices yet \
+            why_it_matters:
+                "Phase 3+ binding requires vfio-pci (and typically vfio, vfio_iommu_type1).".into(),
+            how_to_resolve:
+                "Install/load vfio modules when entering Phase 3; do not bind devices yet \
                              in Phase 1."
-                .into(),
+                    .into(),
         });
     }
 
@@ -547,9 +542,10 @@ fn build_unknowns(
                 .flat_map(|c| c.connectors.iter().map(|x| x.name.clone()))
                 .collect::<Vec<_>>()
         ),
-        why_it_matters: "Confirms which GPU owns HDMI/DP ports for host vs guest display use.".into(),
-        how_to_resolve: "Connect an external display and re-run `dynamicgpu inspect` / diagnostics."
+        why_it_matters: "Confirms which GPU owns HDMI/DP ports for host vs guest display use."
             .into(),
+        how_to_resolve:
+            "Connect an external display and re-run `dynamicgpu inspect` / diagnostics.".into(),
     });
 
     let _ = devices; // reserved for future per-device unknowns
