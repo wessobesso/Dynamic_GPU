@@ -1,6 +1,6 @@
 # Two-GPU compatibility assessment
 
-**Updated:** 2026-12-20  
+**Updated:** 2026-12-24
 **Status:** hardware findings and compatibility targets. The agreed design and roadmap are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 1. Scope
@@ -46,7 +46,7 @@ The tested Arch kernel has `CONFIG_INTEL_IOMMU_DEFAULT_ON` unset and `CONFIG_AMD
 
 | Driver | Status | Work needed |
 | --- | --- | --- |
-| Intel `i915` | **Physically verified** with the scripts; Rust module simulated | Physical test of the Rust module |
+| Intel `i915` | **Physically verified** with the scripts; Rust module passed two round trips | Physical test of the Rust module |
 | Intel `xe` | Rust module simulated; the scripts accept only `i915` | Physical test |
 | AMD `amdgpu` | Rust module simulated | Physical test |
 | NVIDIA | Rust module simulated, for AMD and Intel primary GPUs only | Physical test |
@@ -58,7 +58,7 @@ A host GPU needs no switching implementation. It must drive the desktop, stay bo
 | Topic | NVIDIA | AMD | Intel discrete |
 | --- | --- | --- | --- |
 | Host driver | `nvidia` (`nouveau` not planned) | `amdgpu` | `xe` or `i915`, by model |
-| Switching implementation | Scripts, **physically verified** on one GPU; Rust module simulated only | Rust module simulated only; see [AMD_SWITCHING.md](AMD_SWITCHING.md) | Rust module simulated only; see [INTEL_SWITCHING.md](INTEL_SWITCHING.md) |
+| Switching implementation | Scripts, **physically verified** on one GPU; Rust module passed two round trips without a VM | Rust module simulated only; see [AMD_SWITCHING.md](AMD_SWITCHING.md) | Rust module simulated only; see [INTEL_SWITCHING.md](INTEL_SWITCHING.md) |
 | Related functions | Audio; some cards add USB-C | Audio; some cards add USB and USB-C | Audio can be on a different bus |
 | Release risk | Unbind can wait forever on an open handle | Unbind cuts programs off, and has regressed in some kernels | Unbind cuts programs off |
 | Reset risk | Varies by model and GPU firmware | Varies by generation | Failures reported after VM shutdown; DG1 refused |
@@ -89,7 +89,7 @@ Each column is a separate claim. Passing one never implies another.
 
 | # | CPU | Host GPU | Primary GPU | Implementations selected | Implemented | Simulated | Physically verified |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Intel | Intel iGPU | NVIDIA | intel + intel + nvidia | Scripts and Rust | Rust switching | **Scripts only**, on the reference machine |
+| 1 | Intel | Intel iGPU | NVIDIA | intel + intel + nvidia | Scripts and Rust | Rust switching | **Scripts only**, on the reference machine; Rust: step 3 of the [test](#8-testing), twice |
 | 2 | AMD | AMD iGPU | NVIDIA | amd + amd + nvidia | Rust | Rust switching | No |
 | 3 | Intel | Intel iGPU | AMD | intel + intel + amd | Rust | Rust switching | No |
 | 4 | AMD | AMD iGPU | AMD | amd + amd + amd | Rust | Rust switching | No |
@@ -100,7 +100,7 @@ Each column is a separate claim. Passing one never implies another.
 
 Switching was simulated in both directions for every mix of CPU, host GPU and primary GPU vendor, with integrated and discrete host GPUs. Two NVIDIA GPUs are always refused.
 
-Implementations are listed as platform + host + switching. Rows 2 to 8 are targets, not supported configurations. No row can be switched by a normal build.
+Implementations are listed as platform + host + switching. Rows 2 to 8 are targets, not supported configurations. Rows with an NVIDIA primary GPU can be switched, with a notice that they are unverified. Rows with an AMD or Intel primary GPU are not supported yet and need a [trial](INSTALL.md#testing-cards-that-are-not-supported-yet).
 
 | # | Planned in step | Main obstacles |
 | --- | --- | --- |

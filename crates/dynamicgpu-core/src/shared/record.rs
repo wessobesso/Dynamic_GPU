@@ -35,6 +35,9 @@ pub struct State {
     /// The last milestone reached.
     pub milestone: String,
     pub devices: DeviceGroup,
+    /// Driver services to start again once the GPU is back on Linux.
+    #[serde(default)]
+    pub paused: Vec<String>,
     pub updated_at: String,
 }
 
@@ -176,6 +179,7 @@ impl<'a> Run<'a> {
             position: Position::Moving,
             milestone: "start".into(),
             devices,
+            paused: Vec::new(),
             updated_at: crate::timestamp(),
         };
         Self {
@@ -213,6 +217,11 @@ impl<'a> Run<'a> {
         if let Err(e) = self.milestone(name) {
             self.log(format!("Warning: progress could not be saved: {e}"));
         }
+    }
+
+    /// Services stopped for this move, by this run or the one before it.
+    pub fn paused(&mut self) -> &mut Vec<String> {
+        &mut self.state.paused
     }
 
     pub fn settle(&mut self, position: Position) -> Result<()> {

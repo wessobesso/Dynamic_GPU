@@ -1,17 +1,21 @@
 //! `setup`: check the system, and install or remove DynamicGPU's own files.
 
-use std::io::{BufRead, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
+use dynamicgpu_core::assistant::{Assistant, Helper, Shown};
 use dynamicgpu_core::discovery::SystemRoot;
-use dynamicgpu_core::hardware::Inventory;
+use dynamicgpu_core::hardware::{Gpu, Inventory};
+use dynamicgpu_core::readiness;
 use dynamicgpu_core::roles::{self, RoleStore, Roles, Suggestion};
+use dynamicgpu_core::selection::Registry;
 use dynamicgpu_core::setup::{self, Account, Level};
 use dynamicgpu_core::shared::record::{Position, StateStore};
 
 use crate::hardware_cli::discover;
+use crate::menu_cli::{is_root, restart_command};
 
 #[derive(Subcommand, Debug)]
 pub enum SetupCommand {
@@ -23,50 +27,26 @@ pub enum SetupCommand {
     Install,
     /// Delete the files DynamicGPU installed
     Remove,
+    /// Used by pacman: may the package be removed now? Changes nothing
+    #[command(hide = true)]
+    MayRemove,
 }
 
 pub fn cmd_setup(command: Option<SetupCommand>, state_dir: &Path) -> Result<()> {
     let root = SystemRoot::live();
-    if let Some(SetupCommand::Remove) = command {
-        return remove(&root, state_dir);
-    }
-    let inventory = discover()?;
-    let saved = RoleStore::new(state_dir).load()?;
-    let confirmed = saved.as_ref().and_then(|s| s.resolve(&inventory).ok());
-    let account = account(&root);
     match command.unwrap_or(SetupCommand::Check) {
-        SetupCommand::Remove => unreachable!("handled above"),
-        SetupCommand::Check => {
-            let roles = confirmed.or_else(|| suggested(&inventory));
-            let items = setup::check(&root, &inventory, roles, account.as_ref(), state_dir);
-            for item in &items {
-                let mark = match item.level {
-                    Level::Ok => "ok     ",
-                    Level::Note => "note   ",
-                    Level::Problem => "PROBLEM",
-                };
-                println!("{mark}  {}", item.text);
-            }
-            let problems = items.iter().filter(|i| i.level == Level::Problem).count();
-            println!();
-            if confirmed.is_none() {
-                println!(
-                    "The GPU roles are only suggested. Start DynamicGPU to confirm them: sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu"
-                );
-            }
-            match problems {
-                0 => println!(
-                    "The configuration is ready. Next: sudo dynamicgpu switch-to-vm --check"
-                ),
-                n => println!("Problems to fix: {n}. Nothing was changed."),
-            }
-            Ok(())
-        }
+        SetupCommand::Remove => remove(&root, state_dir),
+        SetupCommand::MayRemove => may_remove(&root, state_dir),
+        SetupCommand::Check => check(&root, state_dir),
         SetupCommand::Show => {
-            let roles = confirmed
+            let inventory = discover()?;
+            let saved = RoleStore::new(state_dir).load()?;
+            let roles = (saved.as_ref())
+                .and_then(|s| s.resolve(&inventory).ok())
                 .or_else(|| suggested(&inventory))
                 .context("the GPU roles are not decided; see: dynamicgpu roles")?;
-            let account = account.context("run this from the account that uses the desktop")?;
+            let account =
+                account(&root).context("run this from the account that uses the desktop")?;
             let files = setup::plan(&root, roles, &account)?;
             if files.is_empty() {
                 println!("Nothing would be written: the desktop is already set up another way.");
@@ -77,28 +57,133 @@ pub fn cmd_setup(command: Option<SetupCommand>, state_dir: &Path) -> Result<()> 
             Ok(())
         }
         SetupCommand::Install => {
-            let roles =
-                confirmed.context("confirm the GPU roles first: start sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu")?;
-            let account =
-                account.context("run this with sudo from the account that uses the desktop")?;
-            println!("These files will be written for {}:", account.name);
-            for f in setup::plan(&root, roles, &account)? {
-                println!("  {}", f.path);
+            let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+            let done = Assistant {
+                root: &root,
+                state_dir,
+                helper: &mut LiveHelper { state_dir },
+                input: &mut stdin.lock(),
+                out: &mut stdout.lock(),
             }
-            println!("To read them first: dynamicgpu setup show");
-            print!("\nType \"yes\" to write them: ");
-            std::io::stdout().flush()?;
-            let mut answer = String::new();
-            std::io::stdin().lock().read_line(&mut answer)?;
-            if answer.trim() != "yes" {
-                println!("Nothing was written.");
-                return Ok(());
+            .run()?;
+            match done {
+                true => Ok(()),
+                false => bail!("The setup is not complete. See above."),
             }
-            setup::install(&root, roles, &account, state_dir)?;
-            println!("Done. Restart the computer, then run: dynamicgpu setup");
-            Ok(())
         }
     }
+}
+
+fn check(root: &SystemRoot, state_dir: &Path) -> Result<()> {
+    let account = account(root);
+    let result = readiness::read(root, state_dir, &Registry::current(), account.as_ref())?;
+    for item in &result.items {
+        let mark = match item.level {
+            Level::Ok => "ok     ",
+            Level::Note => "note   ",
+            Level::Problem => "PROBLEM",
+        };
+        println!("{mark}  {}", item.text);
+    }
+    println!("\n{}", result.verdict.describe());
+    if !result.roles_confirmed {
+        println!("The GPU roles are only suggested. Start DynamicGPU to confirm them: dynamicgpu");
+    }
+    if result.problems() == 0 {
+        println!("Next, every check of a real switch: sudo dynamicgpu switch-to-vm --check");
+    }
+    println!("Nothing was changed.");
+    Ok(())
+}
+
+/// The real computer, for the guided setup.
+pub(crate) struct LiveHelper<'a> {
+    pub state_dir: &'a Path,
+}
+
+impl Helper for LiveHelper<'_> {
+    fn account(&self) -> Option<Account> {
+        account(&SystemRoot::live())
+    }
+
+    fn cannot_write(&self) -> Option<String> {
+        if self.state_dir != Path::new(roles::DEFAULT_STATE_DIR) {
+            return Some("--state-dir can only be used to look.".into());
+        }
+        (!is_root()).then(|| {
+            format!(
+                "this needs root. Start it with: {}",
+                restart_command(self.state_dir)
+            )
+        })
+    }
+
+    /// A "change" event only repeats what udev knows about the device; the
+    /// desktop keeps running.
+    fn name_host_gpu(&mut self, host: &Gpu) -> Result<(), String> {
+        quietly("udevadm", &["control", "--reload"])?;
+        let card = host.display.card.as_ref().map(|c| format!("/dev/dri/{c}"));
+        let nodes: Vec<String> = card
+            .into_iter()
+            .chain(host.display.render_node.clone())
+            .collect();
+        let mut args = vec!["trigger", "--action=change", "--settle"];
+        args.extend(nodes.iter().map(String::as_str));
+        quietly("udevadm", &args)?;
+        for name in [setup::HOST_CARD, "/dev/dri/host-render"] {
+            if !Path::new(name).exists() {
+                return Err(format!("{name} did not appear"));
+            }
+        }
+        Ok(())
+    }
+
+    fn restart_service(&mut self, unit: &str) -> Result<(), String> {
+        quietly("systemctl", &["restart", unit])
+    }
+}
+
+fn quietly(program: &str, args: &[&str]) -> Result<(), String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{program} could not start: {e}"))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(format!(
+            "{program} {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The last part of the first launch: offer the files that keep the desktop off
+/// the primary GPU. Without them no switch can work. Never blocks the menu.
+pub fn first_launch(state_dir: &Path) -> Result<Shown> {
+    let root = SystemRoot::live();
+    let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+    let shown = Assistant {
+        root: &root,
+        state_dir,
+        helper: &mut LiveHelper { state_dir },
+        input: &mut stdin.lock(),
+        out: &mut stdout.lock(),
+    }
+    .first_launch()?;
+    Ok(shown)
+}
+
+/// Asked by pacman before it removes the package: without DynamicGPU, a GPU that
+/// is with the VM side could only come back through a restart.
+fn may_remove(root: &SystemRoot, state_dir: &Path) -> Result<()> {
+    let store = StateStore::new(state_dir);
+    let position = store.load(root).ok().flatten().map(|s| s.position);
+    if store.busy() || position == Some(Position::Vm) {
+        bail!("The GPU is not with Linux. Return it first (choice 4 in DynamicGPU), or restart the computer. Then remove the package.");
+    }
+    Ok(())
 }
 
 fn remove(root: &SystemRoot, state_dir: &Path) -> Result<()> {
@@ -119,7 +204,7 @@ fn remove(root: &SystemRoot, state_dir: &Path) -> Result<()> {
     for path in &removed.kept {
         println!("Kept {path}, because it was changed after installation. Delete it yourself if you no longer need it.");
     }
-    println!("Restart the computer to finish.");
+    println!("Restart the computer when it suits you: until then, the running desktop and libvirt\nstill use what they read earlier.");
     Ok(())
 }
 
@@ -130,11 +215,21 @@ fn suggested(inventory: &Inventory) -> Option<Roles<'_>> {
     }
 }
 
-/// The person behind `sudo`, or the current user.
+/// The person behind `sudo`, or the current user, or else whoever runs the
+/// desktop: a root shell from `su` names nobody.
 fn account(root: &SystemRoot) -> Option<Account> {
-    ["SUDO_USER", "USER"]
+    let named = ["SUDO_USER", "USER"]
         .iter()
         .filter_map(|v| std::env::var(v).ok())
-        .find(|name| !name.is_empty() && name != "root")
-        .and_then(|name| Account::find(root, &name))
+        .find(|name| !name.is_empty() && name != "root");
+    match named {
+        Some(name) => Account::find(root, &name).or_else(|| getent(&name)),
+        None => getent(&Account::desktop_uid(root)?.to_string()),
+    }
+}
+
+/// Also finds accounts that are not in /etc/passwd, such as systemd-homed's.
+fn getent(who: &str) -> Option<Account> {
+    let output = Command::new("getent").args(["passwd", who]).output().ok()?;
+    Account::parse(String::from_utf8_lossy(&output.stdout).lines().next()?)
 }

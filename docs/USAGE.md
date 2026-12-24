@@ -4,19 +4,19 @@
 
 | Command | Purpose | Changes anything? |
 | --- | --- | --- |
-| `menu` | The numbered menu that `./dynamicgpu` opens | Only through the switch commands |
+| *(none)*, or `menu` | The numbered menu | Only what you confirm: packages, roles, settings, switches |
 | `status` | Who has each GPU, and what to do if something is wrong | No |
 | `discover` | Hardware, drivers, related devices and GPU users | No |
 | `roles` | Show the GPU roles | No |
 | `roles confirm` | Save the roles after you type "yes" | Saves `roles.json` |
 | `roles forget` | Delete the saved roles | Deletes `roles.json` |
 | `check` | Matching implementations and everything that blocks switching | No |
-| `setup` | Check packages, boot options and desktop settings | No |
+| `setup` | Check packages, boot options, settings and whether they are active | No |
 | `setup show` | Print the files an installation would write | No |
-| `setup install`, `setup remove` | Add or delete those files | Up to three files; see [INSTALL.md](INSTALL.md) |
+| `setup install`, `setup remove` | Add or update, or delete, those files | Up to three files, and libvirt is restarted if it has to notice its check. Asks first; see [INSTALL.md](INSTALL.md) |
 | `switch-to-vm --check`, `switch-to-host --check` | Run every check for a real switch | No |
-| `switch-to-vm`, `switch-to-host` | Switch | Refused in normal builds |
-| `switch-to-vm --json --authorize …`, `switch-to-host --json --authorize …` | Switch without questions, for programs; see [INTEGRATION.md](INTEGRATION.md) | Refused in normal builds |
+| `switch-to-vm`, `switch-to-host` | Switch. Asks for `yes` | The primary GPU's driver |
+| `switch-to-vm --json --authorize …`, `switch-to-host --json --authorize …` | Switch without questions, for programs; see [INTEGRATION.md](INTEGRATION.md) | The primary GPU's driver |
 | `run -- program [arguments]` | Start one program on the primary GPU while Linux has it; see [OFFLOAD.md](OFFLOAD.md) | No |
 | `sleep` | Show whether sleep is blocked, and why | No |
 | `sleep block` | Put a missing sleep block back | One file in `/run` |
@@ -26,32 +26,33 @@
 
 `status`, `discover` and `check` accept `--json`. The switch commands accept it too: they then never ask, and print one JSON object for every outcome. A real switch in that mode needs `--authorize`; see [INTEGRATION.md](INTEGRATION.md). Run `status` and the switch checks with `sudo`, because only root can see every program that uses a GPU.
 
-The hidden commands `diagnostics` and `reset` date from the first project phases and are only for the reference laptop. In normal builds, `reset` cannot reset anything.
+The hidden commands `diagnostics` and `reset` date from the first project phases and are only for the reference laptop. In the package, `reset` cannot reset anything.
 
 ## Menu
 
 ```bash
-cd DynamicGPU
-sudo ./dynamicgpu     # recommended, also for the first launch
+dynamicgpu       # the installed package, or DynamicGPU in the application menu
+./dynamicgpu     # from the project folder
 ```
 
-With the installed package: `sudo dynamicgpu menu`. Without `sudo` the menu only looks: confirming the GPU roles and switching need root, and the launcher says so. DynamicGPU is never compiled as root, so if there is no build yet, run `./dynamicgpu` once without `sudo`; it builds and then tells you to start it again with `sudo`.
+It asks to continue with `sudo`, because the GPU roles, the settings and switching need root. Answer `n` to only look. `sudo dynamicgpu` works too.
 
-What the launcher does:
+What the launcher in the project folder does:
 
 | Situation | What happens |
 | --- | --- |
 | A build in `target/release` that is up to date | Starts it |
-| A normal build that is older than the code | Rebuilds it as a normal build, then starts it |
-| A hardware test build | Starts it as it is. It is never rebuilt or replaced; a note says if it is older than the code |
-| No build, but the build tools are there | Builds a normal build from source |
+| A build that is older than the code | Rebuilds it, then starts it |
+| No build, but the build tools are there | Builds it from source |
 | No build and no build tools | Uses the installed package if there is one; a package needs no build tools. Otherwise it offers to install `rust` and `gcc` |
 | `rustup` without a toolchain | Asks you to run `rustup default stable`. It does not offer `rust`, which conflicts with `rustup` |
 | Started with `sudo` | Never builds. Run it once without `sudo` first |
 
 During development, use `cargo run -- menu` instead.
 
-**First launch.** Before the menu opens, the program checks everything it needs. It does this on every launch, but only shows something if a requirement is missing. If something DynamicGPU may install is missing, it shows the setup screen:
+**First launch.** An overview comes first, then four numbered steps; see [INSTALL.md](INSTALL.md#first-launch). Later launches skip all of it.
+
+**Requirements.** Before the menu opens, the program checks everything it needs. It does this on every launch, but only shows something if a requirement is missing. If something DynamicGPU may install is missing, it shows the setup screen:
 
 ```text
 DynamicGPU - Initial Setup
@@ -81,26 +82,26 @@ GPU drivers, systemd, the desktop, kernel options and the IOMMU are not installe
 | One integrated and one discrete GPU, or two discrete GPUs and only one drives a screen | Roles are suggested; you confirm them |
 | Two discrete GPUs that both, or neither, drive a screen, or a GPU of unclear type | Nothing is suggested. You type the number of the GPU that moves, then confirm |
 | Anything but two GPUs, or two integrated GPUs | Explained; the program exits |
-| Started without `sudo` | The roles are shown, then it asks you to start it again with `sudo ./dynamicgpu` (or `sudo dynamicgpu menu` for the package). Nothing is saved |
+| You declined `sudo` | The roles are shown, then it asks you to start it again. Nothing is saved |
 | You answer anything but `yes` | Nothing is saved. It explains why the roles are needed and exits; it asks again next time |
 | A switch is running, or the GPU is with the VM | Roles are not changed. It exits |
 
 If the suggestion is wrong, `sudo dynamicgpu roles confirm --host <address> --primary <address>` sets the roles by PCI address. It uses the same checks and also asks for `yes`.
 
-The menu shows the primary GPU, its PCI address, its driver, who owns it, its state, the other parts of the card that move with it (such as GPU audio), and whether sleep is blocked. It reads everything again after each choice.
+**System settings.** After the GPU roles are confirmed, it offers to write [DynamicGPU's files](INSTALL.md#the-files), or to update its own after an upgrade. If libvirt was already running, it offers to restart it once. The desktop settings work after one logout; if only that is left, it explains it and ends instead of opening the menu. For AMD and Intel cards nothing is offered, because they are not supported yet. Any answer but `yes` changes nothing and opens the menu; choice 3 offers it again.
+
+The menu shows the primary GPU, its PCI address, its driver, who owns it, its state, the other parts of the card that move with it (such as GPU audio), whether sleep is blocked, and whether the computer is ready. It reads everything again after each choice.
 
 | Choice | What it does |
 | --- | --- |
-| 1. Unbind GPU from current driver | Unavailable. See below |
-| 2. Bind GPU to VFIO | The same as `switch-to-vm` |
-| 3. Unbind GPU from VFIO | Unavailable. See below |
-| 4. Return GPU to host driver | The same as `switch-to-host` |
-| 5. Refresh status | Reads the state again |
+| 1. Check this computer | Lists everything that was checked, runs every check of a real switch, and ends with one [verdict](INSTALL.md#first-launch). Changes nothing |
+| 2. Move the GPU to the VM side | The same as `switch-to-vm`: unbinds the GPU from Linux, then binds it to VFIO |
+| 3. Set up or repair DynamicGPU's settings | Writes or updates DynamicGPU's own files, asks first, and checks the result |
+| 4. Return the GPU to Linux | The same as `switch-to-host`: unbinds the GPU from VFIO, then binds it to its driver |
+| 5. Refresh | Reads the state again |
 | 6. Exit | |
 
-For 2 and 4, the menu shows the target GPU and its other parts. It refuses requests that do not fit the current state. It then runs every check of the real switch, and asks you to type `yes`, or `trial` for hardware that has not been verified. Afterwards it reads the hardware again and says whether the GPU really reached the new state. It never tries to repair anything by itself.
-
-Choices 1 and 3 would leave the GPU without any driver. DynamicGPU never does that on purpose: if anything goes wrong, its switching steps return the GPU to a driver. A GPU without a driver is a problem state, so these choices are refused and change nothing.
+For 2 and 4, the menu shows the target GPU and its other parts. It refuses requests that do not fit the current state. It then runs every check of the real switch, and asks you to type `yes`. For an AMD or Intel card it warns that this is not supported yet and asks for `trial` instead. Afterwards it reads the hardware again and says whether the GPU really reached the new state. It never tries to repair anything by itself.
 
 | State shown | Meaning |
 | --- | --- |
@@ -109,7 +110,18 @@ Choices 1 and 3 would leave the GPU without any driver. DynamicGPU never does th
 | Unbound from all drivers | Something went wrong. Restart the computer |
 | Unknown or inconsistent | The parts of the card disagree, or the GPU has a driver DynamicGPU does not use. Restart the computer |
 
-Changes need root and a hardware test build. In a normal build, the menu only shows the state and refuses changes.
+## Who has the GPU open
+
+The menu and `status` say for each process what it means for a switch:
+
+| Shown as | Typical processes | What happens |
+| --- | --- | --- |
+| the desktop | `kwin_wayland`, `Xwayland`; also `systemd` and `systemd-logind`, which hold KWin's devices for it | Blocks switching. Run `sudo dynamicgpu setup install` once, then log out and back in |
+| a driver service | `nvidia-powerd`, `nvidia-persistenced` | Stopped just before the switch, started again when the GPU is back |
+| watches the GPU's audio | `wireplumber` | Asked to let go during the switch; takes the audio back by itself |
+| close it | Any other program, such as a browser | Blocks switching. Close it. DynamicGPU never does |
+
+KWin opens every GPU when the session starts, also one without a screen. That is normal KDE behaviour and not a sign that the GPU draws the desktop. Browsers do the same until the desktop settings are active.
 
 ## Owners
 
@@ -127,12 +139,19 @@ A refusal means that nothing was changed.
 
 | Message | What to do |
 | --- | --- |
-| The GPU is in use by ... | Close that program |
+| The GPU is in use by ... | Close that program. If the message names the desktop, see [above](#who-has-the-gpu-open) |
+| `nvidia-powerd.service` did not stop | See `systemctl status nvidia-powerd` |
 | Programs started with dynamicgpu run are still running | Close them; `sudo dynamicgpu status` lists them |
 | Some processes could not be inspected | Use `sudo` |
-| The GPU roles have not been confirmed | Start `sudo ./dynamicgpu` again; it asks for them |
+| libvirt was started before DynamicGPU's check was added | Choose 3 in the menu; it offers to restart libvirt. `libvirtd` looks for hooks only when it starts |
+| This session started without them | Log out and back in once |
+| WirePlumber is not running | As yourself, not with `sudo`: `systemctl --user enable --now wireplumber` |
+| ... was changed after DynamicGPU wrote it | It is yours now. Move it away to get DynamicGPU's version from choice 3 |
+| Moving AMD, or Intel, GPUs is not supported yet | See [testing](INSTALL.md#testing-cards-that-are-not-supported-yet) |
+| pacman: the GPU is not with Linux | Return the GPU, then remove the package |
+| The GPU roles have not been confirmed | Open DynamicGPU again; it asks for them |
 | The saved GPU is missing or has moved | A card changed slots. Confirm the roles again |
-| KWin ... not the host GPU, or no fixed GPU | Follow [INSTALL.md](INSTALL.md#configure) |
+| KWin ... not the host GPU, or no fixed GPU | Follow [INSTALL.md](INSTALL.md#first-launch) |
 | The primary GPU is driving a screen | Connect the screen to the host GPU |
 | Sound is playing through the primary GPU | Choose another sound output |
 | IOMMU group also contains ... | The mainboard does not isolate this slot. Try another slot |
@@ -140,7 +159,6 @@ A refusal means that nothing was changed.
 | A virtual machine is running | Shut it down |
 | The computer is going to sleep | Try again when it is awake |
 | The computer could still sleep | Another file in `/etc/systemd/sleep.conf.d` allows it. Rename or remove that file |
-| The kernel, a driver or firmware has changed | The hardware must be verified again, in a supervised trial |
 | `... has not been moved to the VM side` when starting a VM | Switch to the VM side first |
 | Another DynamicGPU command is already running | Wait for it to finish |
 | The GPU stopped responding after the VM | Linux keeps working. Shut down fully to recover the GPU |
@@ -151,7 +169,7 @@ Suspend and hibernation are blocked while the primary GPU is away from Linux. `s
 
 | Shown | Meaning |
 | --- | --- |
-| allowed | The GPU is with Linux |
+| allowed | The GPU is with Linux, where sleeping is safe. This is correct before a switch; the block is added by the switch itself |
 | blocked, because ... | Intended. The block goes away after `switch-to-host` or a restart |
 | blocked, but no longer needed | Left over from an interruption. Run `sudo dynamicgpu sleep allow` |
 | **NOT BLOCKED**, although ... | Do not let the computer sleep. Run `sudo dynamicgpu sleep block` |
@@ -192,10 +210,10 @@ If the desktop does not start after `setup install`, log in on a text console (C
 
 ## Safety
 
-- Normal builds contain no way to write to a device for switching.
+- A device is written to only after you typed `yes`, or a program gave its [authorization](INTEGRATION.md#authorization). Everything else, including `--check`, only reads.
 - Only the confirmed primary GPU and parts of its card can be changed.
 - One switch runs at a time, and the computer is kept from sleeping or shutting down meanwhile.
-- DynamicGPU never stops programs, unloads GPU drivers or starts and stops VMs.
+- DynamicGPU never stops programs, unloads GPU drivers or starts and stops VMs. The only services it stops, and starts again, are `nvidia-powerd` and `nvidia-persistenced`.
 - Every result is checked again from scratch.
 - libvirt refuses to start a VM whose GPU has not been moved, once the [libvirt file](INSTALL.md#virtual-machine-configuration) is installed.
 - After updating the kernel or GPU driver, restart before switching. Otherwise the returning GPU may meet a driver that no longer matches.

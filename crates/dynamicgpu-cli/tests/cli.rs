@@ -1,5 +1,4 @@
-//! The commands people type. Compiled only for builds that cannot change devices.
-#![cfg(not(feature = "physical-switching"))]
+//! The commands people type.
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -13,7 +12,12 @@ fn dynamicgpu(args: &[&str]) -> Command {
         || args
             .first()
             .is_some_and(|a| ["vm-guard", "logs"].contains(a))
-        || (args.first().is_some_and(|a| a.starts_with("switch-to")) && !args.contains(&"--check"))
+        // Refused because of the state folder, before anything is read. Never
+        // run a switch command without it here: it would be a real one.
+        || (args.first().is_some_and(|a| a.starts_with("switch-to"))
+            && args.contains(&"--state-dir")
+            && !args.contains(&"--check"))
+        || (args.first() == Some(&"--version"))
         || (args.len() == 1 && ["vm", "host", "config", "inspect"].contains(&args[0]))
         // Without saved roles, run refuses before it looks at the hardware.
         || (args.first() == Some(&"run") && args.contains(&"--state-dir"))
@@ -33,17 +37,22 @@ fn error(output: &Output) -> String {
 }
 
 #[test]
-fn normal_builds_refuse_to_switch() {
+fn a_switch_needs_the_default_state_folder_and_is_part_of_every_build() {
     for command in ["switch-to-vm", "switch-to-host"] {
-        let output = run(&[command]);
-        assert!(!output.status.success());
-        assert!(
-            error(&output).contains("cannot change devices"),
-            "{command}"
-        );
-        // The option that allows unverified hardware does not even exist.
-        assert!(error(&run(&[command, "--trial"])).contains("unexpected argument"));
+        for more in [&[][..], &["--trial"][..]] {
+            let output = run(&[&[command, "--state-dir", "/nonexistent"], more].concat());
+            assert!(!output.status.success());
+            // The lock lives there, so another folder could allow two switches.
+            assert!(error(&output).contains("only be used with --check"));
+        }
+        let help = String::from_utf8(run(&[command, "--help"]).stdout).unwrap();
+        assert!(help.contains("not supported yet"), "{help}");
     }
+    let version = String::from_utf8(run(&["--version"]).stdout).unwrap();
+    assert_eq!(
+        version.trim(),
+        concat!("dynamicgpu ", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]

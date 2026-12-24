@@ -2,95 +2,102 @@
 
 DynamicGPU moves a graphics card between Linux and a virtual machine, **without a restart or logout**. It is for computers with two GPUs running Arch Linux: one GPU keeps the desktop running while the other one moves.
 
-## Status
+> **Early release.** Only **NVIDIA** cards can be moved for now, and only one laptop has been tested. AMD and Intel cards are **not supported yet**. See [what works](#what-works).
 
-| | State |
+## Install
+
+In the `DynamicGPU` folder:
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+Then open **DynamicGPU** in the application menu, or run:
+
+```bash
+dynamicgpu
+```
+
+## First start
+
+DynamicGPU asks for your password, then guides you through four steps. Each change is explained first and needs your `yes`. No GPU is moved during the setup.
+
+| Step | What happens |
 | --- | --- |
-| Software | Feature-complete for Intel, AMD and NVIDIA |
-| Simulated tests | Pass |
-| Physically verified | **One laptop, with the older scripts only** |
+| 1. Requirements | Finds missing packages and offers to install them |
+| 2. GPUs | Finds both GPUs and suggests which one stays with Linux |
+| 3. Compatibility | Says whether this computer is supported |
+| 4. Settings | Keeps the desktop on one GPU, and stops virtual machines from starting too early |
 
-The program in this repository has never moved a real GPU. Normal builds can check a computer but cannot switch. On the [reference laptop](docs/VERIFICATION.md) (Intel + NVIDIA RTX 5060), switching, GPU use in Windows and performance were verified with the scripts in `reports/r0/`. Those scripts work only on that laptop.
+At the end, it says if you have to **log out or restart once**, and why. Usually it is one logout, because KDE chooses its GPU at login. You can do that whenever you like. Then open DynamicGPU again: it remembers the setup, checks it and opens the menu.
 
-| Primary GPU | Implemented | Simulated | Physically verified |
-| --- | --- | --- | --- |
-| [NVIDIA](docs/NVIDIA_SWITCHING.md) | Yes | Yes | Scripts only, one GPU |
-| [AMD](docs/AMD_SWITCHING.md) | Yes | Yes | No |
-| [Intel Arc](docs/INTEL_SWITCHING.md) | Yes | Yes | No |
+You can stop at any time and continue later. DynamicGPU never overwrites your own files. It does not change GPU drivers, kernel options, firmware settings or virtual machines; it explains what to do instead. See [what is left to you](docs/INSTALL.md#left-to-you).
 
-The computer and the host GPU can be from any of these vendors, in any mix except two NVIDIA GPUs.
+## Move the GPU
 
-## Start DynamicGPU
+| Goal | In the menu | As a command |
+| --- | --- | --- |
+| Check without changing anything | 1 | `sudo dynamicgpu switch-to-vm --check` |
+| Give the GPU to the VM side | 2 | `sudo dynamicgpu switch-to-vm` |
+| Return it to Linux | 4 | `sudo dynamicgpu switch-to-host` |
 
-### Running from the project folder
+1. Close programs that use the GPU, and save your work.
+2. Choose 2. DynamicGPU runs all its checks and asks for `yes`.
+3. Start your virtual machine. It must be [set up for the GPU](docs/INSTALL.md#virtual-machine-configuration) once.
+4. When you are done, shut the virtual machine down and choose 4.
 
-Open a terminal in the `DynamicGPU` folder.
+The computer does not sleep while the GPU is away. If a check fails, nothing is changed and the reason is shown.
 
-**First launch:**
+## What works
 
-```bash
-./dynamicgpu
-```
+| GPU to move | Status |
+| --- | --- |
+| **NVIDIA** | **Works, on one tested laptop** (Intel graphics + RTX 5060): moved to VFIO and back twice, with the desktop running |
+| AMD | **Not supported yet.** The code is unfinished work: it has only run in simulation |
+| Intel Arc | **Not supported yet.** The same as AMD |
 
-This builds DynamicGPU if it hasn't been built yet. Building as your normal user is intentional: DynamicGPU never compiles code with root privileges.
+| NVIDIA function | Tested on real hardware |
+| --- | --- |
+| Moving the GPU to VFIO and back while the desktop runs | Yes, two round trips, the second with the normal package |
+| Desktop settings and sleep protection | Yes, on that laptop |
+| A virtual machine using the GPU after a switch by this program | **Not yet.** It worked with the older scripts this program is based on |
+| Many switches in a row, and recovery from a failed switch | Not yet, only in simulation |
+| Other NVIDIA cards, desktop computers, AMD processors or AMD graphics for the desktop | Not yet, only in simulation |
 
-Once the build finishes, launch it with root permissions:
+DynamicGPU says so when your computer differs from the tested one. The details are in the [verification record](docs/VERIFICATION.md). Planned next: a complete test with a virtual machine, then AMD and Intel cards.
 
-```bash
-sudo ./dynamicgpu
-```
+## Requirements
 
-**Future launches:**
+- Arch Linux or an Arch-based distribution
+- KDE Plasma on Wayland, with PipeWire
+- Exactly two GPUs: one for the desktop, and a separate NVIDIA card to move. Two NVIDIA GPUs are not supported
+- Your screens connected to the desktop's GPU
+- VT-d (Intel) or IOMMU (AMD) switched on in the firmware settings
 
-```bash
-sudo ./dynamicgpu
-```
+## If something goes wrong
 
-You no longer need to run the build command separately unless the executable needs rebuilding.
+- **A switch fails:** DynamicGPU returns the GPU to Linux by itself, or tells you to restart. A restart always brings the GPU back to Linux.
+- **"The GPU is in use":** close the program it names.
+- **Anything else:** run `dynamicgpu status`, or see [troubleshooting](docs/USAGE.md#why-a-switch-was-refused).
+- **The desktop does not start after the setup:** press Ctrl+Alt+F3, log in, run `sudo dynamicgpu setup remove` and restart.
 
-If the executable needs rebuilding, run `./dynamicgpu` without sudo first, then launch again using `sudo ./dynamicgpu`.
-
-### Running an installed package
-
-If you installed DynamicGPU through the Arch package manager, run:
-
-```bash
-sudo dynamicgpu menu
-```
-
-No Rust or GCC toolchain is needed when using the installed package.
-
-### First-launch setup
-
-On first launch, DynamicGPU detects your GPUs and suggests which one should remain with Linux and which one should be assigned to the VM.
-
-Review the suggestions and explicitly confirm that they are correct. No GPU is switched during this confirmation.
-
-Once confirmed, the main menu opens.
-
-For requirements and troubleshooting, see [Installation](docs/INSTALL.md) and [Menu usage](docs/USAGE.md).
-
-## Limits
-
-- Exactly two GPUs, Arch-based systems, and KDE Plasma on Wayland.
-- Screens must be connected to the host GPU.
-- Some GPUs do not recover after a VM. Known cases are [refused or come with a warning](docs/COMPATIBILITY.md#4-gpu-vendors).
-- Unclear or unsupported hardware is refused, not guessed.
-- An update of the kernel, GPU driver or firmware requires the hardware to be verified again.
+To uninstall: `sudo pacman -R dynamicgpu`. This removes only what DynamicGPU added, and keeps files you have edited.
 
 ## Documentation
 
 | Document | Content |
 | --- | --- |
-| [INSTALL](docs/INSTALL.md) | Requirements, setup, removal, hardware test build |
+| [INSTALL](docs/INSTALL.md) | Requirements, setup, what is left to you, virtual machines, upgrades, removal |
 | [USAGE](docs/USAGE.md) | Commands, refusals, troubleshooting, safety |
 | [OFFLOAD](docs/OFFLOAD.md) | Starting one program on the primary GPU: `dynamicgpu run` |
 | [INTEGRATION](docs/INTEGRATION.md) | Switching from another application: `--json --authorize`, response, exit codes |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Design, safety rules and roadmap |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | Hardware combinations and physical tests |
 | [VERIFICATION](docs/VERIFICATION.md) | What has been proven on real hardware |
+| [CHANGELOG](CHANGELOG.md) | What each version contains, and its known limitations |
 
-Older phase documents and research reports are kept in [docs/history](docs/history/README.md). `nvpcf-proxy/` holds separate, optional fixes for NVIDIA laptops in a Windows guest.
+Older phase documents and research reports are kept in [docs/history](https://github.com/wessobesso/Dynamic_GPU/blob/v1.0/docs/history/README.md). `nvpcf-proxy/` holds separate, optional fixes for NVIDIA laptops in a Windows guest.
 
 ## Development
 
@@ -103,12 +110,12 @@ The tests use simulated computers and never change a device. They do not read th
 ```text
 crates/dynamicgpu-core/   discovery, selection, switching, setup
 crates/dynamicgpu-cli/    the dynamicgpu command and its tests
-dynamicgpu                the menu launcher
+dynamicgpu                builds and starts it from this folder: ./dynamicgpu
 host/desktop/, host/libvirt/   the files that setup installs
 host/r0/                  setup of the reference laptop
 host/boot-isolation/      optional boot-time isolation (reference laptop)
 nvpcf-proxy/, artifacts/  optional guest fixes for NVIDIA laptops
-packaging/arch/           package recipe
+packaging/                the Arch package and the application menu entry
 reports/r0/               the verified scripts (reference laptop only)
 docs/                     current documentation; docs/history/ is the archive
 ```

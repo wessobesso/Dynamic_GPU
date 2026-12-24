@@ -551,10 +551,12 @@ fn the_pkgbuild_and_the_install_guide_match_the_list() {
     // The program itself links only against these.
     let mut depends = packages(|n| matches!(n, Need::Install | Need::Manual(_)));
     depends.retain(|p| p != "nvidia-utils");
-    depends.extend(["gcc-libs".into(), "glibc".into()]);
+    depends.extend(["glibc".into(), "libgcc".into()]);
     assert_eq!(sorted(field("depends")), sorted(depends));
     let mut optional = packages(|n| matches!(n, Need::Optional(_)));
     optional.push("nvidia-utils".into());
+    // For the entry in the application menu, not for the program.
+    optional.push("konsole".into());
     assert_eq!(sorted(field("optdepends")), sorted(optional));
     // procps-ng, psmisc and util-linux belong to Arch's base group, which
     // every Arch system has, so the PKGBUILD does not name them.
@@ -728,7 +730,7 @@ fn unreadable_package_lists_are_not_called_missing() {
     }
 }
 
-/// The package installs README.md and docs/ in the repository's layout, so
+/// The package installs README.md, CHANGELOG.md and docs/ in the repository's layout, so
 /// every link in them must lead to a file inside that set.
 #[test]
 fn packaged_documentation_links_stay_inside_the_package() {
@@ -737,11 +739,30 @@ fn packaged_documentation_links_stay_inside_the_package() {
         .canonicalize()
         .unwrap();
     let pkgbuild = fs::read_to_string(repo.join("packaging/arch/PKGBUILD")).unwrap();
-    assert!(pkgbuild
-        .contains("install -Dm644 README.md \"$pkgdir/usr/share/doc/dynamicgpu/README.md\""));
-    assert!(pkgbuild.contains(
-        "find docs -type f -exec install -Dm644 {} \"$pkgdir/usr/share/doc/dynamicgpu/{}\""
-    ));
+    // The names inside "docs/{A,B}.md" and "docs/{A,B}_SWITCHING.md".
+    let shipped_docs: Vec<std::path::PathBuf> = pkgbuild
+        .split("docs/{")
+        .skip(1)
+        .flat_map(|part| {
+            let (names, rest) = part.split_once('}').unwrap();
+            let end = &rest[..rest.find(".md").unwrap()];
+            let file = |n: &str| repo.join(format!("docs/{n}{end}.md"));
+            names.split(',').map(file).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(shipped_docs.len(), 10, "{shipped_docs:?}");
+    // The files beside docs/: README.md and CHANGELOG.md.
+    let top: Vec<std::path::PathBuf> = pkgbuild
+        .split_once("$pkgdir/usr/share/doc/dynamicgpu\" ")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|name| repo.join(name))
+        .collect();
+    assert_eq!(top, [repo.join("README.md"), repo.join("CHANGELOG.md")]);
 
     fn markdown(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -753,10 +774,9 @@ fn packaged_documentation_links_stay_inside_the_package() {
             }
         }
     }
-    let mut files = vec![repo.join("README.md")];
+    let mut files = top.clone();
     markdown(&repo.join("docs"), &mut files);
-    let shipped =
-        |p: &std::path::Path| p == repo.join("README.md") || p.starts_with(repo.join("docs"));
+    let shipped = |p: &std::path::Path| top.iter().chain(&shipped_docs).any(|d| d == p);
     let mut broken = Vec::new();
     for file in &files {
         let text = fs::read_to_string(file).unwrap();
@@ -783,11 +803,48 @@ fn packaged_documentation_links_stay_inside_the_package() {
                     }
                     p
                 });
-            if !normal.exists() || !shipped(&normal) {
+            // The archive is not shipped, so its own links only have to work.
+            if !normal.exists() || (shipped(file) && !shipped(&normal)) {
                 broken.push(format!("{}: {target}", file.display()));
             }
         }
     }
     assert!(broken.is_empty(), "{broken:#?}");
     assert!(files.len() > 60, "{}", files.len());
+}
+
+/// One package that contains everything, and nothing from the computer it was
+/// written on.
+#[test]
+fn the_one_package_is_complete() {
+    let packaging = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
+    let read = |path: &str| fs::read_to_string(packaging.join(path)).unwrap();
+    let recipes: Vec<_> = (fs::read_dir(&packaging).unwrap())
+        .map(|e| e.unwrap().path().join("PKGBUILD"))
+        .filter(|p| p.exists())
+        .collect();
+    assert_eq!(recipes.len(), 1, "{recipes:?}");
+    let pkgbuild = read("arch/PKGBUILD");
+    assert!(
+        !pkgbuild.contains("--features"),
+        "switching is always included"
+    );
+
+    let script = read("arch/dynamicgpu.install");
+    assert!(script.contains("run: dynamicgpu\""), "how to start is said");
+    // An upgrade must never run the cleanup.
+    assert!(!script.contains("_upgrade()"));
+    let hook = read("arch/dynamicgpu-remove.hook");
+    assert!(hook.contains("\nOperation = Remove\n") && hook.contains("\nAbortOnFail"));
+    let entry = read("dynamicgpu.desktop");
+    assert!(entry.contains("\nTerminal=true\n"));
+    for file in ["dynamicgpu.desktop", "dynamicgpu-remove.hook"] {
+        assert!(pkgbuild.contains(file), "{file} is not installed");
+    }
+    for text in [&pkgbuild, &script, &hook, &entry] {
+        assert!(
+            !text.contains("/home/") && !text.contains("0000:0"),
+            "{text}"
+        );
+    }
 }

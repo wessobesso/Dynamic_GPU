@@ -18,26 +18,18 @@ use dynamicgpu_core::{
     vm_guard,
 };
 
-/// The launcher reads this to tell the two builds apart.
-const VERSION: &str = if cfg!(feature = "physical-switching") {
-    concat!(env!("CARGO_PKG_VERSION"), " (hardware test build)")
-} else {
-    concat!(env!("CARGO_PKG_VERSION"), " (normal build)")
-};
-
 #[derive(Parser, Debug)]
 #[command(
     name = "dynamicgpu",
-    version = VERSION,
+    version,
     about = "Move a discrete GPU between Linux and a virtual machine without a restart",
-    after_help = "First use: sudo ./dynamicgpu in the project folder, or sudo dynamicgpu menu\n\
-        with the installed package. It checks what is missing and asks you to\n\
-        confirm which GPU stays with Linux and which one moves to the VM.\n\n\
+    after_help = "First use: just run dynamicgpu. It guides you through the setup and then opens the\n\
+        menu, which moves the GPU to the VM side and back.\n\n\
         If something went wrong: dynamicgpu status"
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Args, Debug)]
@@ -49,7 +41,7 @@ struct StateDir {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Open the numbered menu (what ./dynamicgpu opens)
+    /// Set DynamicGPU up, then open the menu. The same as no command at all
     Menu {
         #[command(flatten)]
         state: StateDir,
@@ -88,9 +80,9 @@ enum Commands {
         #[arg(long, global = true, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
     },
-    /// Hand the primary GPU to the VM side (normal builds can only check)
+    /// Hand the primary GPU to the VM side
     SwitchToVm(hardware_cli::SwitchArgs),
-    /// Return the primary GPU to Linux (normal builds can only check)
+    /// Return the primary GPU to Linux
     SwitchToHost(hardware_cli::SwitchArgs),
     /// Start one program on the primary GPU while Linux has it
     #[command(after_help = "Example: dynamicgpu run -- vkcube\n\n\
@@ -151,7 +143,13 @@ fn main() -> Result<()> {
         Ok(cli) => cli,
         Err(error) => usage_error(error),
     };
-    match cli.command {
+    // The menu is the way in, so it needs no command.
+    let menu = Commands::Menu {
+        state: StateDir {
+            state_dir: DEFAULT_STATE_DIR.into(),
+        },
+    };
+    match cli.command.unwrap_or(menu) {
         Commands::Menu { state } => menu_cli::cmd_menu(&state.state_dir),
         Commands::Status { json, state } => hardware_cli::cmd_status(json, &state.state_dir),
         Commands::Discover { json } => hardware_cli::cmd_discover(json),

@@ -82,9 +82,7 @@ pub fn prepare(root: &SystemRoot, state_dir: &Path) -> Result<Launch, String> {
     let saved = RoleStore::new(state_dir)
         .load()
         .map_err(|e| format!("The saved GPU roles cannot be read: {e}"))?
-        .ok_or(
-            "The GPU roles have not been confirmed. Start DynamicGPU first: sudo dynamicgpu menu",
-        )?;
+        .ok_or("The GPU roles have not been confirmed. Start DynamicGPU first: sudo dynamicgpu")?;
     let record = StateStore::new(state_dir)
         .load(root)
         .map_err(|e| format!("The switch record cannot be read: {e}"))?;

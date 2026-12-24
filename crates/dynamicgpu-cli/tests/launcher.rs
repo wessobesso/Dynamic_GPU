@@ -51,8 +51,8 @@ fn age(path: &Path, seconds_ago: u64) {
         .unwrap();
 }
 
-fn fake_program(mode: &str) -> String {
-    format!("#!/bin/sh\ncase \"$1\" in --version) echo \"dynamicgpu 0.1.0 ({mode} build)\" ;; *) echo \"STARTED $0 $* [launcher: ${{DYNAMICGPU_LAUNCHER-unset}}]\" ;; esac\n")
+fn fake_program() -> String {
+    "#!/bin/sh\ncase \"$1\" in --version) echo \"dynamicgpu 0.1.0\" ;; *) echo \"STARTED $0 $* [launcher: ${DYNAMICGPU_LAUNCHER-unset}]\" ;; esac\n".into()
 }
 
 impl Folder {
@@ -129,7 +129,7 @@ impl Folder {
         let body = match tool {
             "cargo" => format!(
                 "[ \"$1\" = --version ] && {{ echo 'cargo 1.92.0'; exit 0; }}\n{log}[ \"$FAIL_BUILD\" = silent ] && exit 0\n[ -n \"$FAIL_BUILD\" ] && exit 101\nmkdir -p target/release\ncat > {PROGRAM} <<'X'\n{}X\nchmod 755 {PROGRAM}\n",
-                fake_program("normal")
+                fake_program()
             ),
             "pacman" => format!(
                 "{log}case \"$PACMAN\" in\n  ok) for t in cargo cc; do cp \"$BIN/$t-template\" \"$BIN/$t\"; done ;;\n  partial) cp \"$BIN/cargo-template\" \"$BIN/cargo\" ;;\n  404) echo \"error: failed retrieving file 'rust.pkg.tar.zst' from mirror : The requested URL returned error: 404\" >&2; exit 1 ;;\n  *) echo 'error: target not found: rust' >&2; exit 1 ;;\nesac\n"
@@ -153,14 +153,10 @@ impl Folder {
         symlink("/usr/bin/chmod", bin.join("chmod")).ok();
     }
 
-    fn build(&self, mode: &str, seconds_ago: u64) {
+    fn build(&self, seconds_ago: u64) {
         let path = self.dir.join(PROGRAM);
-        write(&path, &fake_program(mode), 0o755);
+        write(&path, &fake_program(), 0o755);
         age(&path, seconds_ago);
-    }
-
-    fn mode(&self) -> String {
-        fs::read_to_string(self.dir.join(PROGRAM)).unwrap_or_default()
     }
 
     fn run(&self, input: &str) -> Run {
@@ -219,7 +215,7 @@ fn started(run: &Run) -> bool {
 #[test]
 fn an_up_to_date_build_starts_without_building() {
     let folder = Folder::new(&["cargo", "cc"]);
-    folder.build("normal", 0);
+    folder.build(0);
     for _ in 0..3 {
         let run = folder.run("");
         assert!(started(&run), "{}", run.out);
@@ -235,7 +231,7 @@ fn the_menu_learns_how_it_was_started() {
         |folder: &Folder| format!("[launcher: {}]", folder.dir.join("dynamicgpu").display());
     {
         let folder = Folder::new(&["cargo", "cc"]);
-        folder.build("normal", 0);
+        folder.build(0);
         let run = folder.run("");
         assert!(
             started(&run) && run.out.contains(&launcher(&folder)),
@@ -247,7 +243,7 @@ fn the_menu_learns_how_it_was_started() {
     let folder = Folder::new(&[]);
     write(
         &folder.dir.join("usr-bin-dynamicgpu"),
-        &fake_program("normal"),
+        &fake_program(),
         0o755,
     );
     let run = folder.run("");
@@ -256,9 +252,9 @@ fn the_menu_learns_how_it_was_started() {
 }
 
 #[test]
-fn an_old_normal_build_is_rebuilt_once_as_a_normal_build() {
+fn an_old_build_is_rebuilt_once() {
     let folder = Folder::new(&["cargo", "cc"]);
-    folder.build("normal", 7200);
+    folder.build(7200);
     let run = folder.run("");
     assert!(started(&run), "{}", run.out);
     assert_eq!(
@@ -268,48 +264,6 @@ fn an_old_normal_build_is_rebuilt_once_as_a_normal_build() {
     assert!(!run.log.contains("features"));
     // The next launch finds it up to date.
     assert_eq!(folder.run("").log, "");
-}
-
-#[test]
-fn a_hardware_test_build_is_never_rebuilt_or_replaced() {
-    for (uid, seconds_ago) in [(1000, 7200), (1000, 0), (0, 7200)] {
-        let mut folder = Folder::new(&["cargo", "cc", "pacman", "sudo"]);
-        folder.uid = uid;
-        folder.build("hardware test", seconds_ago);
-        let before = folder.mode();
-        let run = folder.run("");
-        assert!(started(&run), "{}", run.out);
-        assert_eq!(run.log, "", "{uid} {seconds_ago}");
-        assert_eq!(folder.mode(), before);
-        if seconds_ago > 0 {
-            assert!(run.out.contains("older than the code"), "{}", run.out);
-        }
-    }
-}
-
-/// Without root the menu can only look, and the launcher says so first.
-#[test]
-fn without_sudo_the_launcher_explains_what_needs_root() {
-    let mut folder = Folder::new(&["cargo", "cc"]);
-    folder.build("normal", 0);
-    let run = folder.run("");
-    assert!(started(&run), "{}", run.out);
-    let hint = format!(
-        "Confirming the GPU roles and switching need root: sudo {}",
-        folder.dir.join("dynamicgpu").display()
-    );
-    assert!(
-        run.out.contains("started without sudo") && run.out.contains(&hint),
-        "{}",
-        run.out
-    );
-    folder.uid = 0;
-    let run = folder.run("");
-    assert!(
-        started(&run) && !run.out.contains("without sudo"),
-        "{}",
-        run.out
-    );
 }
 
 #[test]
@@ -326,7 +280,7 @@ fn root_never_builds() {
     ] {
         assert!(run.out.contains(&line), "{}", run.out);
     }
-    folder.build("normal", 7200);
+    folder.build(7200);
     let run = folder.run("");
     assert!(
         started(&run) && run.out.contains("older than the code"),
@@ -339,7 +293,7 @@ fn root_never_builds() {
 #[test]
 fn without_build_tools_an_existing_build_or_the_package_is_used() {
     let folder = Folder::new(&[]);
-    folder.build("normal", 7200);
+    folder.build(7200);
     let run = folder.run("");
     assert!(
         started(&run) && run.out.contains("build tools are missing"),
@@ -351,7 +305,7 @@ fn without_build_tools_an_existing_build_or_the_package_is_used() {
     let folder = Folder::new(&[]);
     write(
         &folder.dir.join("usr-bin-dynamicgpu"),
-        &fake_program("normal"),
+        &fake_program(),
         0o755,
     );
     let run = folder.run("");
@@ -538,7 +492,7 @@ fn a_package_needs_no_build_tools() {
         let folder = Folder::new(tools);
         write(
             &folder.dir.join("usr-bin-dynamicgpu"),
-            &fake_program("normal"),
+            &fake_program(),
             0o755,
         );
         let run = folder.run("");
@@ -653,19 +607,6 @@ fn old_package_lists_are_mentioned_and_never_updated() {
         run.log,
         "sudo pacman -S --needed rust gcc\npacman -S --needed rust gcc\n"
     );
-}
-
-#[test]
-fn a_hardware_test_build_is_kept_even_without_build_tools() {
-    for tools in [&[][..], &["rustup"][..]] {
-        let folder = Folder::new(tools);
-        folder.build("hardware test", 7200);
-        let before = folder.mode();
-        let run = folder.run("");
-        assert!(started(&run), "{}", run.out);
-        assert_eq!(folder.mode(), before);
-        assert_eq!(run.log, "");
-    }
 }
 
 impl Folder {

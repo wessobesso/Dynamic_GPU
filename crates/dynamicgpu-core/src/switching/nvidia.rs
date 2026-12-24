@@ -11,12 +11,12 @@ use crate::discovery::sysfs;
 use crate::hardware::{self, Vendor};
 use crate::host::HostGpu;
 use crate::shared::checks::{
-    display_link, expect_driver, expect_unused, log_since, mark_log, no_claimed_ids, no_crash,
-    no_usb_devices, no_vm_running, stop_after_crash, LogMark,
+    display_link, expect_driver, expect_releasable, expect_unused, log_since, mark_log,
+    no_claimed_ids, no_crash, no_usb_devices, no_vm_running, stop_after_crash, LogMark,
 };
 use crate::shared::device::{
-    bind, driver_of, fail, force_driver, force_host_driver, forced_driver, keep_awake, refuse,
-    restore_power, unbind, DeviceGroup, Step, Stop, BIND_WAIT, VFIO,
+    bind, driver_of, fail, file, force_driver, force_host_driver, forced_driver, keep_awake,
+    refuse, restore_power, unbind, DeviceGroup, Step, Stop, BIND_WAIT, VFIO,
 };
 use crate::shared::record::Run;
 use crate::shared::system::{Query, Wait};
@@ -52,7 +52,7 @@ pub fn check_to_vm(run: &mut Run<'_>, devices: &DeviceGroup, host: &mut dyn Host
         no_usb_devices(&root, device)?;
     }
     no_vm_running(run)?;
-    expect_unused(&root, devices)?;
+    expect_releasable(&root, devices)?;
     host.check_audio(run.system)?;
     for device in devices.all() {
         match forced_driver(&root, device) {
@@ -67,6 +67,12 @@ pub fn check_to_vm(run: &mut Run<'_>, devices: &DeviceGroup, host: &mut dyn Host
     }
     no_claimed_ids(run, Vendor::Nvidia, None)?;
     host.check_desktop(run.system)?;
+    // VFIO resets the GPU when a VM opens and leaves it. Listed is not proven.
+    let resets = sysfs::read_optional(root.path(&file(devices.gpu.address(), "reset_method")));
+    run.log(match resets.filter(|r| !r.is_empty()) {
+        Some(methods) => format!("Reset: Linux offers {methods} for this GPU."),
+        None => "Caution: Linux offers no reset for this GPU, so it may not come back from a VM in a clean state.".into(),
+    });
     run.log("All checks passed. Nothing has been changed yet.");
     Ok(())
 }

@@ -10,11 +10,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use common::sim::*;
 use common::{Machine, AUDIO};
+use dynamicgpu_core::assistant::Helper;
 use dynamicgpu_core::discovery::SystemRoot;
-use dynamicgpu_core::hardware;
+use dynamicgpu_core::hardware::{self, Gpu};
 use dynamicgpu_core::menu::{Backend, Menu};
 use dynamicgpu_core::roles::RoleStore;
 use dynamicgpu_core::selection::{select, Status};
+use dynamicgpu_core::setup::Account;
 use dynamicgpu_core::shared::record::StateStore;
 use dynamicgpu_core::shared::system::System;
 use dynamicgpu_core::switching::{switch, Direction, Outcome, Report, Request};
@@ -22,6 +24,21 @@ use dynamicgpu_core::switching::{switch, Direction, Outcome, Report, Request};
 struct Test<'a> {
     sim: &'a mut Sim,
     refuse: Option<&'static str>,
+}
+
+impl Helper for Test<'_> {
+    fn account(&self) -> Option<Account> {
+        None
+    }
+    fn cannot_write(&self) -> Option<String> {
+        self.refuse.map(String::from)
+    }
+    fn name_host_gpu(&mut self, _: &Gpu) -> Result<(), String> {
+        panic!("nothing was written")
+    }
+    fn restart_service(&mut self, unit: &str) -> Result<(), String> {
+        panic!("{unit} is not DynamicGPU's to restart here")
+    }
 }
 
 impl Backend for Test<'_> {
@@ -62,8 +79,8 @@ fn word(sim: &Sim) -> &'static str {
     let inventory = hardware::discover(System::root(sim)).unwrap();
     let saved = RoleStore::new(&sim.state).load().unwrap();
     match select(&inventory, saved.as_ref(), &usable_registry()).status {
-        Status::Verified => "yes",
-        _ => "trial",
+        Status::Experimental => "trial",
+        _ => "yes",
     }
 }
 
@@ -182,22 +199,48 @@ fn invalid_input_changes_nothing() {
 }
 
 #[test]
-fn options_1_and_3_never_change_anything() {
+fn checking_and_setting_up_never_move_the_gpu() {
     let mut sim = nvidia();
     let out = type_in(&mut sim, "1\n\n3\n\n6\n");
-    assert_eq!(
-        out.matches("Unavailable: this would leave the GPU driverless.")
-            .count(),
-        2,
+    // The real checks ran, although the simulated system lacks its packages.
+    assert!(out.contains("ok       All of them passed."), "{out}");
+    assert!(out.contains("PROBLEM  wpctl is missing"), "{out}");
+    assert!(
+        out.contains("BLOCKED: ") && !out.contains("READY: "),
         "{out}"
     );
-    assert!(sim.ops.is_empty());
+    assert!(out.contains("Readiness:    BLOCKED by "), "{out}");
+    assert!(out.contains("Not set up: It is unclear whose"), "{out}");
+    assert!(sim.ops.is_empty(), "{:?}", sim.ops);
+
+    // Without root the real checks would only seem to fail.
+    let out = use_menu(&mut sim, "1\n\n6\n", Some("this needs root."));
+    assert!(
+        out.contains("INCOMPLETE: ") && !out.contains("All of them passed"),
+        "{out}"
+    );
+
     to_vfio(&mut sim);
     let before = sim.ops.len();
     let out = type_in(&mut sim, "1\n\n3\n\n6\n");
-    assert_eq!(out.matches("Nothing was changed.").count(), 2, "{out}");
+    assert!(out.contains("only while a confirmed primary GPU"), "{out}");
+    assert!(!out.contains("Readiness:"), "{out}");
     assert_eq!(sim.ops.len(), before);
     assert_eq!(sim.not_on_vfio(), [""; 0]);
+}
+
+#[test]
+fn a_failing_real_check_is_never_called_ready() {
+    let mut sim = nvidia();
+    sim.falling_asleep = true;
+    let out = type_in(&mut sim, "1\n\n6\n");
+    assert!(
+        out.contains("PROBLEM  ") && out.contains("going to sleep"),
+        "{out}"
+    );
+    assert!(!out.contains("All of them passed"), "{out}");
+    assert!(out.contains("BLOCKED: "), "{out}");
+    assert!(sim.ops.is_empty());
 }
 
 #[test]
@@ -247,11 +290,11 @@ fn nothing_changes_without_the_typed_confirmation() {
 }
 
 #[test]
-fn without_root_or_in_a_normal_build_nothing_runs() {
+fn without_root_nothing_runs() {
     let mut sim = nvidia();
     for why in [
         "changing a GPU needs root.",
-        "this build cannot change devices.",
+        "--state-dir can only be used to look.",
     ] {
         let out = use_menu(&mut sim, "2\nyes\ntrial\n\n6\n", Some(why));
         assert!(out.contains("Target: ") && out.contains(why), "{out}");
@@ -472,4 +515,55 @@ fn unconfirmed_roles_show_the_suggestion_but_change_nothing() {
         "{out}"
     );
     assert!(sim.ops.is_empty());
+}
+
+#[test]
+fn everything_that_has_the_gpu_open_is_explained() {
+    let mut sim = nvidia();
+    let out = type_in(&mut sim, "6\n");
+    assert!(!out.contains("Open in:"), "{out}");
+
+    let card = sim.node_number("card");
+    sim.start_service("nvidia-powerd.service", 700);
+    sim.start_process(701, "brave", &["195:0"]);
+    sim.start_process(702, "brave", &["195:0"]);
+    sim.start_process(703, "Xwayland", &[&card]);
+    let out = type_in(&mut sim, "6\n");
+    assert!(
+        out.contains("Open in:      Xwayland (the desktop;")
+            && out.contains("brave (close it")
+            && out.contains("nvidia-powerd (a driver service; paused"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Note: To tie the desktop to the host GPU"),
+        "{out}"
+    );
+
+    let mut sim = nvidia();
+    let out = use_menu(&mut sim, "6\n", Some("not in this build"));
+    assert!(
+        out.contains("Switching:    not possible: not in this build"),
+        "{out}"
+    );
+}
+
+/// NVIDIA is an ordinary switch with an honest note. AMD and Intel are clearly
+/// marked, and a "yes" typed out of habit does not start them.
+#[test]
+fn unsupported_vendors_are_marked_and_need_a_trial() {
+    for (mut sim, vendor) in vendors() {
+        let supported = vendor == "NVIDIA";
+        let out = type_in(&mut sim, "2\nyes\n\n6\n");
+        assert_eq!(out.contains("NOT SUPPORTED YET"), !supported, "{out}");
+        assert_eq!(out.contains("Type \"trial\""), !supported, "{out}");
+        assert_eq!(out.contains("You can start the VM now"), supported, "{out}");
+        assert_eq!(sim.not_on_vfio().is_empty(), supported, "{vendor}");
+        if supported {
+            assert!(out.contains("has not been verified"), "{out}");
+        } else {
+            assert!(out.contains("Cancelled"), "{out}");
+            assert!(sim.ops.is_empty(), "{:?}", sim.ops);
+        }
+    }
 }

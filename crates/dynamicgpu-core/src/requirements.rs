@@ -39,7 +39,7 @@ const SYSTEMD: Need =
     Need::Manual("systemd must be the init system, as on every Arch-based system.");
 const PLASMA: Need = Need::Manual("DynamicGPU needs KDE Plasma on Wayland.");
 const NVIDIA: Need = Need::Manual(
-    "It is part of the NVIDIA driver. Install the driver as your distribution describes.",
+    "It is part of the NVIDIA driver. Install the driver as your distribution describes; on Arch Linux that is nvidia-open for the linux kernel, or nvidia-open-dkms for other kernels.",
 );
 pub const VMS: Need = Need::Optional("virtual machines");
 /// The hidden `reset` diagnostics, written for the reference laptop only.
@@ -64,7 +64,7 @@ const fn req(
 /// Every runtime requirement: the one list that `setup`, the first launch,
 /// the `reset` diagnostics, the PKGBUILD and INSTALL.md follow (tests compare
 /// them). Build tools are the launcher's and the PKGBUILD's business.
-pub const ALL: [Requirement; 20] = [
+pub const ALL: [Requirement; 24] = [
     req(
         "/usr/bin/modprobe",
         "modprobe",
@@ -99,6 +99,27 @@ pub const ALL: [Requirement; 20] = [
         "wireplumber",
         "checks that sound survives a switch",
         Need::Install,
+    ),
+    req(
+        "/usr/bin/pw-reserve",
+        "pw-reserve",
+        "pipewire",
+        "asks the sound server to let go of the GPU's audio",
+        Need::Install,
+    ),
+    req(
+        "/usr/bin/timeout",
+        "timeout",
+        "coreutils",
+        "ends the reservation of the GPU's audio in every case",
+        Need::Install,
+    ),
+    req(
+        "/usr/bin/udevadm",
+        "udevadm",
+        "systemd",
+        "gives the host GPU its fixed name",
+        SYSTEMD,
     ),
     req(
         "/usr/bin/busctl",
@@ -140,6 +161,13 @@ pub const ALL: [Requirement; 20] = [
         "kwin_wayland",
         "kwin",
         "the desktop that stays on the host GPU",
+        PLASMA,
+    ),
+    req(
+        "/usr/bin/plasmashell",
+        "plasmashell",
+        "plasma-workspace",
+        "the desktop session that has to survive a switch",
         PLASMA,
     ),
     req(

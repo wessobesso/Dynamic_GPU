@@ -1,6 +1,7 @@
 //! `status`, `discover`, `roles`, `check`, `capture`, `logs` and the switch commands.
 //!
-//! Only a build with the `physical-switching` feature can change a device.
+//! Only `change` and `change_json` can change a device, and only as root, after
+//! an explicit "yes" or authorization.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,10 @@ use dynamicgpu_core::sleep;
 use dynamicgpu_core::status::{self, Owner, Role};
 use dynamicgpu_core::switching::automation::{self, Permit, Response};
 use dynamicgpu_core::switching::{switch, Direction, Outcome, Request};
+
+use crate::menu_cli::is_root;
+
+const NEEDS_ROOT: &str = "Moving a GPU needs root.";
 
 #[derive(Subcommand, Debug)]
 pub enum RolesCommand {
@@ -243,7 +248,15 @@ fn print_status(s: &status::Status) {
         }
         if gpu.role != Role::Host {
             for user in &gpu.users {
-                println!("  In use:  {} (PID {})", user.name, user.pid);
+                println!(
+                    "  In use:  {} (PID {}): {}",
+                    user.name,
+                    user.pid,
+                    match gpu.owner {
+                        Owner::Linux => user.holder.note(),
+                        _ => "through VFIO",
+                    }
+                );
             }
             if !gpu.usage_complete {
                 println!("  In use:  not fully known; run as root to see every program");
@@ -289,7 +302,7 @@ fn sleep_line(s: &status::Sleep) -> String {
         (true, Some(why)) => format!("blocked, because {why}"),
         (true, None) => "blocked, but no longer needed".into(),
         (false, Some(why)) => format!("NOT BLOCKED, although {why}"),
-        (false, None) => "allowed".into(),
+        (false, None) => "allowed (the GPU is with Linux; blocked while it is away)".into(),
     }
 }
 
@@ -418,16 +431,19 @@ fn print_selection(inventory: &Inventory, s: &Selection) {
         Status::ActionNeeded => "something needs changing first",
         Status::RolesUnconfirmed => "waiting for you to confirm the GPU roles",
         Status::RevalidationRequired => "must be verified again",
+        Status::Experimental => "this GPU vendor is not supported yet",
         Status::Unverified => "not verified on this hardware",
         Status::Verified => "verified",
     };
     println!("\nStatus:       {status}");
     println!(
         "Switching:    {}",
-        if s.switching_allowed() {
-            "allowed"
-        } else {
-            "blocked"
+        match s.status {
+            Status::Verified => "allowed",
+            Status::Unverified | Status::RevalidationRequired =>
+                "allowed, but not verified on this exact hardware",
+            Status::Experimental => "not supported yet (testing only: --trial)",
+            _ => "blocked",
         }
     );
     if !s.reasons.is_empty() {
@@ -475,8 +491,7 @@ pub struct SwitchArgs {
     /// Run every check, then stop. Changes nothing
     #[arg(long)]
     check: bool,
-    /// Agree to try hardware that has not been verified
-    #[cfg(feature = "physical-switching")]
+    /// Test GPUs that are not supported yet (AMD, Intel), at your own risk
     #[arg(long)]
     trial: bool,
     /// Use another location. Only for --check
@@ -491,15 +506,6 @@ pub struct SwitchArgs {
     authorize: Option<String>,
 }
 
-impl SwitchArgs {
-    fn trial(&self) -> bool {
-        #[cfg(feature = "physical-switching")]
-        return self.trial;
-        #[cfg(not(feature = "physical-switching"))]
-        false
-    }
-}
-
 /// The interface for programs: no questions, and only JSON on standard output.
 pub fn cmd_switch_json(direction: Direction, args: &SwitchArgs) -> ! {
     // The response reports a panic itself; nothing else may reach the terminal.
@@ -509,7 +515,7 @@ pub fn cmd_switch_json(direction: Direction, args: &SwitchArgs) -> ! {
         direction,
         registry: &registry,
         state_dir: &args.state_dir,
-        trial: args.trial(),
+        trial: args.trial,
         check_only: args.check,
         echo: false,
         authorized_gpu: None,
@@ -526,24 +532,21 @@ pub fn cmd_switch_json(direction: Direction, args: &SwitchArgs) -> ! {
     std::process::exit(response.exit_code);
 }
 
-#[cfg(not(feature = "physical-switching"))]
-fn change_json(request: &Request<'_>, permit: &Permit) -> Response {
-    Response::refused(
-        request.direction,
-        request.trial,
-        permit,
-        "not_available",
-        "This build cannot change devices: switching has only been tested in simulation.",
-    )
-}
-
-#[cfg(feature = "physical-switching")]
 fn change_json(request: &Request<'_>, permit: &Permit) -> Response {
     // The lock lives there, so another location could allow two switches at once.
     if request.state_dir != Path::new(DEFAULT_STATE_DIR) {
         return Response::usage(
             request.direction,
             "--state-dir can only be used with --check.",
+        );
+    }
+    if !is_root() {
+        return Response::refused(
+            request.direction,
+            request.trial,
+            permit,
+            "needs_root",
+            NEEDS_ROOT,
         );
     }
     let _awake = match StayAwake::start() {
@@ -569,10 +572,7 @@ pub fn cmd_switch(direction: Direction, args: &SwitchArgs) -> Result<()> {
         direction,
         registry: &Registry::current(),
         state_dir: &args.state_dir,
-        #[cfg(feature = "physical-switching")]
         trial: args.trial,
-        #[cfg(not(feature = "physical-switching"))]
-        trial: false,
         check_only: args.check,
         echo: true,
         authorized_gpu: None,
@@ -584,7 +584,12 @@ pub fn cmd_switch(direction: Direction, args: &SwitchArgs) -> Result<()> {
     };
     match report.outcome {
         Outcome::Ready => println!("Every check passed. Nothing was changed."),
-        Outcome::Completed => println!("Done."),
+        Outcome::Completed => {
+            println!("Done.");
+            for note in &report.reasons {
+                println!("Note: {note}");
+            }
+        }
         other => {
             let headline = match other {
                 Outcome::RolledBack => "The switch failed. The GPU is back on Linux.",
@@ -601,19 +606,29 @@ pub fn cmd_switch(direction: Direction, args: &SwitchArgs) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "physical-switching"))]
-fn change(_: &Request<'_>) -> Result<dynamicgpu_core::switching::Report> {
-    bail!(
-        "This build cannot change devices: switching has only been tested in simulation.\n\
-         Add --check to see whether this computer is ready."
-    )
-}
-
-#[cfg(feature = "physical-switching")]
 fn change(request: &Request<'_>) -> Result<dynamicgpu_core::switching::Report> {
     // The lock lives there, so another location could allow two switches at once.
     if request.state_dir != Path::new(DEFAULT_STATE_DIR) {
         bail!("--state-dir can only be used with --check.");
+    }
+    if !is_root() {
+        bail!("{NEEDS_ROOT} Start the same command with sudo.");
+    }
+    if request.direction == Direction::ToVm {
+        let saved = RoleStore::new(request.state_dir).load()?;
+        let selection = selection::select(&discover()?, saved.as_ref(), request.registry);
+        match selection.status {
+            Status::Verified => {}
+            Status::Experimental if request.trial => println!(
+                "NOT SUPPORTED YET: DynamicGPU has never moved a GPU of this vendor on real\n\
+                 hardware. It may freeze the computer. Continue only to help testing."
+            ),
+            // Refused below, with the reason, before anything is changed.
+            _ if !selection.permits(request.trial) => {
+                return Ok(switch(&mut LiveSystem::read_only(), request))
+            }
+            _ => println!("This exact hardware and software has not been verified."),
+        }
     }
     println!("This will move the primary GPU to another driver. Save your work first.");
     print!("Type \"yes\" to continue: ");
@@ -631,10 +646,8 @@ fn change(request: &Request<'_>) -> Result<dynamicgpu_core::switching::Report> {
 ///
 /// `cat` waits on a pipe from this process. Should DynamicGPU die, the pipe closes
 /// and the computer can be restarted, which is then the way out.
-#[cfg(feature = "physical-switching")]
 pub(crate) struct StayAwake(std::process::Child);
 
-#[cfg(feature = "physical-switching")]
 impl StayAwake {
     pub(crate) fn start() -> Result<Self> {
         use std::os::unix::process::CommandExt;
@@ -657,7 +670,6 @@ impl StayAwake {
     }
 }
 
-#[cfg(feature = "physical-switching")]
 impl Drop for StayAwake {
     fn drop(&mut self) {
         drop(self.0.stdin.take());

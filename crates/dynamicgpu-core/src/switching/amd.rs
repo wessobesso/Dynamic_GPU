@@ -10,8 +10,8 @@ use crate::discovery::{sysfs, SystemRoot};
 use crate::hardware::Vendor;
 use crate::host::HostGpu;
 use crate::shared::checks::{
-    display_link, expect_driver, expect_unused, log_since, mark_log, no_claimed_ids, no_crash,
-    no_usb_devices, no_vm_running, responds, stop_after_crash, LogMark,
+    display_link, expect_driver, expect_releasable, expect_unused, log_since, mark_log,
+    no_claimed_ids, no_crash, no_usb_devices, no_vm_running, responds, stop_after_crash, LogMark,
 };
 use crate::shared::device::{
     bind, driver_of, fail, file, force_driver, force_host_driver, forced_driver, keep_awake,
@@ -87,7 +87,7 @@ pub fn check_to_vm(run: &mut Run<'_>, devices: &DeviceGroup, host: &mut dyn Host
 
     host.check_startup(run.system)?;
     no_vm_running(run)?;
-    expect_unused(&root, devices)?;
+    expect_releasable(&root, devices)?;
     no_claimed_ids(run, Vendor::Amd, None)?;
     host.check_audio(run.system)?;
     host.check_desktop(run.system)?;

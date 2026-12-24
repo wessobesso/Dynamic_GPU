@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=DynamicGPU
+GenericName=GPU Switcher
+Comment=Set up DynamicGPU, and move a graphics card between Linux and a virtual machine
+Exec=sh -c "/usr/bin/dynamicgpu; echo; echo Press Enter to close this window.; read -r _"
+TryExec=/usr/bin/dynamicgpu
+Terminal=true
+Icon=video-display
+Categories=Settings;HardwareSettings;
+Keywords=GPU;VFIO;passthrough;virtual machine;NVIDIA;

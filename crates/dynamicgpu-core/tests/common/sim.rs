@@ -23,6 +23,7 @@ use super::{inventory, Machine, Replay};
 pub const KWIN: u32 = 1002;
 pub const XWAYLAND: u32 = 1139;
 const PLASMA: u32 = 1200;
+const WIREPLUMBER: u32 = 1300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -84,6 +85,17 @@ pub struct Sim {
     pub falling_asleep: bool,
     /// The sleep service was started without asking logind.
     pub sleep_service: &'static str,
+
+    /// Driver services that run, by unit, each with a process that has the GPU open.
+    pub services: BTreeMap<String, u32>,
+    /// `systemctl stop` or `start` of these fails.
+    pub stubborn_service: bool,
+    /// WirePlumber opens the GPU's audio whenever it is on its Linux driver.
+    pub watches_sound: bool,
+    /// WirePlumber ignores a reservation.
+    pub stubborn_sound: bool,
+    /// Reservations in force.
+    pub reserved: BTreeSet<u32>,
 
     vendor: Vendor,
     /// AMD and Intel: how often the GPU has been started, which changes its card number.
@@ -289,6 +301,11 @@ impl Sim {
             display_due: None,
             falling_asleep: false,
             sleep_service: "inactive",
+            services: BTreeMap::new(),
+            stubborn_service: false,
+            watches_sound: false,
+            stubborn_sound: false,
+            reserved: BTreeSet::new(),
             vendor,
             starts: 0,
             reset_works: true,
@@ -430,6 +447,10 @@ impl Sim {
 
     // ------------------------------------------------------------ world events
 
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.root.path(path)
+    }
+
     pub fn put(&mut self, path: &str, text: &str) {
         let path = self.root.path(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -440,6 +461,39 @@ impl Sim {
         let open: Vec<String> = open.iter().map(|s| s.to_string()).collect();
         for (path, text) in process_files(pid, 1000, name, &open) {
             self.put(&path, &text);
+        }
+    }
+
+    /// A background service of the GPU driver, with the GPU open.
+    pub fn start_service(&mut self, unit: &str, pid: u32) {
+        let node = self.node_number("card");
+        self.start_process(pid, unit.trim_end_matches(".service"), &["195:0", &node]);
+        self.put(
+            &format!("/proc/{pid}/cgroup"),
+            &format!("0::/system.slice/{unit}"),
+        );
+        self.services.insert(unit.into(), pid);
+    }
+
+    /// WirePlumber, as on every Plasma desktop.
+    pub fn start_wireplumber(&mut self) {
+        self.watches_sound = true;
+        self.update_wireplumber();
+    }
+
+    /// What WirePlumber does when a card or a reservation comes or goes.
+    fn update_wireplumber(&mut self) {
+        if !self.watches_sound {
+            return;
+        }
+        let card = self.companions.iter().any(|c| {
+            let control = self.device(c).join("sound/card0/controlC0/dev");
+            control.exists()
+        });
+        let _ = fs::remove_dir_all(self.root.path(&format!("/proc/{WIREPLUMBER}")));
+        match card && (self.reserved.is_empty() || self.stubborn_sound) {
+            true => self.start_process(WIREPLUMBER, "wireplumber", &["116:2"]),
+            false => self.start_process(WIREPLUMBER, "wireplumber", &[]),
         }
     }
 
@@ -757,6 +811,16 @@ impl Sim {
             .any(|fd| fs::read_to_string(fd.path()).is_ok_and(|n| n.starts_with("195:")))
     }
 
+    /// The kernel waits until every open sound device is closed.
+    fn sound_open(&self) -> bool {
+        let processes = fs::read_dir(self.root.path("/proc")).unwrap().flatten();
+        processes
+            .filter_map(|p| fs::read_dir(p.path().join("fd")).ok())
+            .flatten()
+            .flatten()
+            .any(|fd| fs::read_to_string(fd.path()).is_ok_and(|n| n == "116:2"))
+    }
+
     fn next_fault(&mut self, name: &str) -> Option<Fault> {
         let index = self.ops.len();
         assert!(!self.hung, "{name}: something was changed after a hang");
@@ -844,6 +908,27 @@ impl Sim {
                 };
                 yes(if self.may_sleep(way) { "s \"yes\"\n" } else { "s \"no\"\n" })
             }
+            "systemctl" if args[0] != "show" => {
+                let unit = args[1].to_string();
+                self.ops.push(format!("systemctl {} {unit}", args[0]));
+                assert_eq!(args.len(), 2);
+                assert!(self.services.contains_key(&unit), "{unit} must not be touched");
+                assert_eq!(
+                    self.driver(&self.gpu).as_deref(),
+                    Some("nvidia"),
+                    "{unit} needs the GPU's driver"
+                );
+                if self.stubborn_service {
+                    return failed("Job failed.");
+                }
+                let pid = self.services[&unit];
+                match args[0] {
+                    "stop" => self.end_process(pid),
+                    "start" => self.start_service(&unit, pid),
+                    other => panic!("unexpected {other}"),
+                }
+                yes("")
+            }
             "systemctl" => yes(&format!("{}\n\ninactive\n\ninactive\n\nfailed\n", self.sleep_service)),
             "virsh" => yes(&format!("{}\n", self.running_vm.clone().unwrap_or_default())),
             "journalctl" if args.contains(&"-n0") => {
@@ -922,6 +1007,9 @@ impl System for Sim {
         if name.starts_with("unbind") && name.ends_with(" nvidia") && self.gpu_open() {
             fault = Some(Fault::Hangs);
         }
+        if name.starts_with("unbind") && name.ends_with(" snd_hda_intel") && self.sound_open() {
+            fault = Some(Fault::Hangs);
+        }
         let result = match fault {
             None if self.change(path, value) => Written::Done,
             None => Written::Failed("No such device".into()),
@@ -937,6 +1025,7 @@ impl System for Sim {
             }
             Some(Fault::Crash) => panic!("simulated crash"),
         };
+        self.update_wireplumber();
         self.finish(&name);
         result
     }
@@ -955,6 +1044,26 @@ impl System for Sim {
         let reply = self.answer(query);
         self.finish(&name);
         reply
+    }
+
+    fn start(&mut self, query: &Query) -> Result<u32, String> {
+        let name = format!("{} {}", query.program, query.args.join(" "));
+        self.asked.push(name.clone());
+        assert_eq!(query.program, "timeout", "it must end by itself");
+        assert!(name.contains("pw-reserve -r -n Audio0 "), "{name}");
+        assert_eq!(query.user.as_ref().map(|u| u.uid), Some(1000));
+        if self.fail_question == Some(self.asked.len() - 1) {
+            return Err("simulated failure".into());
+        }
+        let id = 9000 + self.asked.len() as u32;
+        self.reserved.insert(id);
+        self.update_wireplumber();
+        Ok(id)
+    }
+
+    fn end(&mut self, id: u32) {
+        assert!(self.reserved.remove(&id), "{id} was not started");
+        self.update_wireplumber();
     }
 
     fn pause(&mut self, time: Duration) {
@@ -987,11 +1096,7 @@ fn power_of(address: &str) -> String {
 
 /// The current registry, with the simulated parts switched on.
 pub fn usable_registry() -> Registry {
-    let mut registry = Registry::current();
-    for i in registry.implementations.iter_mut().filter(|i| i.simulated) {
-        i.available = true;
-    }
-    registry
+    Registry::current()
 }
 
 pub fn failed(text: &str) -> Result<Reply, String> {

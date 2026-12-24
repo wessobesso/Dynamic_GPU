@@ -10,6 +10,7 @@
 //! `switching` moves the primary GPU, using `platform`, `host` and `shared`.
 //! `offload` starts one program on the primary GPU while Linux has it.
 
+pub mod assistant;
 pub mod capture;
 pub mod discovery;
 pub mod error;
@@ -19,6 +20,7 @@ pub mod live;
 pub mod menu;
 pub mod offload;
 pub mod platform;
+pub mod readiness;
 pub mod report;
 pub mod requirements;
 pub mod reset;
@@ -32,6 +34,7 @@ pub mod status;
 pub mod switching;
 pub mod types;
 pub mod vm_guard;
+pub mod welcome;
 
 pub use error::{Error, Result};
 pub use report::{DiagnosticReport, ReportBuilder};

@@ -120,49 +120,57 @@ fn every_target_combination_selects_its_own_parts() {
 
         let now = select(&inv, Some(&saved), &Registry::current());
         assert_eq!(matched(&now), expected.map(Some), "{name}");
-        let ready = now.matches.iter().all(|m| m.available);
-        let expected_status = if ready {
-            Status::Unverified
-        } else {
-            Status::NotImplemented
+        // Only NVIDIA switching has ever moved a real GPU.
+        let expected_status = match expected[2] {
+            Nvidia => Status::Unverified,
+            _ => Status::Experimental,
         };
         assert_eq!(now.status, expected_status, "{name}: {:?}", now.reasons);
-        assert!(!now.switching_allowed(), "{name}");
-
-        // Even with everything written, an unverified combination stays blocked.
-        let later = select(&as_if_physical(inv), Some(&saved), &future_registry());
+        assert_eq!(now.permits(false), expected[2] == Nvidia, "{name}");
+        assert!(now.permits(true), "{name}");
+        let says = |s: &Selection, t: &str| s.reasons.iter().any(|r| r.contains(t));
+        assert_eq!(says(&now, "is not supported yet"), expected[2] != Nvidia);
+        // Parts that were only simulated are named, also next to tested ones.
+        assert_eq!(says(&now, "with this CPU vendor"), expected[0] != Intel);
         assert_eq!(
-            later.status,
-            Status::Unverified,
-            "{name}: {:?}",
-            later.reasons
+            says(&now, "with this host GPU vendor"),
+            expected[1] != Intel
         );
-        assert!(!later.switching_allowed(), "{name}");
+
+        let later = select(&as_if_physical(inv), Some(&saved), &future_registry());
+        assert_eq!(later.status, expected_status, "{name}: {:?}", later.reasons);
     }
 }
 
+/// The registry claims exactly what docs/VERIFICATION.md records.
 #[test]
-fn this_build_never_allows_switching() {
+fn the_registry_claims_only_what_was_tested_on_real_hardware() {
+    use dynamicgpu_core::selection::Part;
     let registry = Registry::current();
-    // The physical build may use the simulated parts, but only in a trial.
-    let physical_build = cfg!(feature = "physical-switching");
-    for i in &registry.implementations {
-        assert_eq!(i.available, i.simulated && physical_build);
-    }
+    let tested: Vec<_> = (registry.implementations.iter())
+        .filter(|i| !i.simulated)
+        .map(|i| (i.part, i.vendor))
+        .collect();
+    let expected = [
+        (Part::Platform, Intel),
+        (Part::Host, Intel),
+        (Part::Switching, Nvidia),
+    ];
+    assert_eq!(tested, expected);
+    assert!(!registry.is_experimental(Nvidia));
+    assert!(registry.is_experimental(Amd) && registry.is_experimental(Intel));
+    // One round trip without a VM is not the full test.
     assert!(registry.verified.iter().all(|v| !v.rust));
+
     let inv = as_if_physical(inventory(&reference()));
     let s = select(&inv, Some(&confirmed(&inv)), &registry);
-    assert_eq!(
-        s.status,
-        if physical_build {
-            Status::Unverified
-        } else {
-            Status::NotImplemented
-        }
-    );
+    assert_eq!(s.status, Status::Unverified);
     assert!(s.verified_with_scripts && s.changes.is_empty());
-    assert!(s.matches.iter().all(|m| m.simulated));
-    assert!(!s.switching_allowed());
+    assert!(s.permits(false));
+    // A trial opens nothing but untested code.
+    let unconfirmed = select(&inv, None, &registry);
+    assert_eq!(unconfirmed.status, Status::RolesUnconfirmed);
+    assert!(!unconfirmed.permits(true));
 }
 
 #[test]
@@ -180,7 +188,7 @@ fn only_a_verified_physical_confirmed_setup_passes() {
 
     let ok = select(&physical, Some(&saved), &registry);
     assert_eq!(ok.status, Status::Verified, "{:?}", ok.reasons);
-    assert!(ok.switching_allowed());
+    assert!(ok.permits(false));
 }
 
 #[test]
@@ -232,7 +240,7 @@ fn every_update_requires_revalidation() {
         );
         let changed: Vec<_> = s.changes.iter().map(|c| c.item.as_str()).collect();
         assert_eq!(changed, [item]);
-        assert!(!s.switching_allowed());
+        assert!(s.status != Status::Verified);
     }
 }
 
@@ -448,5 +456,5 @@ fn intel_dg1_is_refused() {
         select(&inv, Some(&confirmed(&inv)), &future_registry()).status
     };
     assert_eq!(card(0x4905), Status::Unsupported);
-    assert_eq!(card(0x56a0), Status::Unverified);
+    assert_eq!(card(0x56a0), Status::Experimental);
 }

@@ -7,18 +7,21 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
+use crate::assistant::{Assistant, Helper};
 use crate::discovery::SystemRoot;
-use crate::hardware;
+use crate::hardware::{self, Holder};
+use crate::readiness::{self, Verdict};
 use crate::roles::{self, RoleStore, Suggestion};
 use crate::selection::{select, Registry, Status as Support};
+use crate::setup::{tie_desktop, Level};
 use crate::shared::record::Position;
 use crate::status::{self, GpuStatus, Owner, Role, Status};
 use crate::switching::{Direction, Outcome, Report, Request};
 
 /// What the menu needs from the outside world.
-pub trait Backend {
+pub trait Backend: Helper {
     fn root(&self) -> SystemRoot;
-    /// Why devices cannot be changed here, if they cannot: the build, or no root.
+    /// Why devices cannot be changed here, if they cannot, for example without root.
     fn cannot_change(&self) -> Option<String>;
     /// Run, or only check, a switch.
     fn switch(&mut self, request: &Request<'_>) -> Report;
@@ -96,11 +99,11 @@ pub fn classify(gpu: &GpuStatus) -> GpuState {
     }
 }
 
-const CHOICES: &str = "  1. Unbind GPU from current driver   (unavailable)
-  2. Bind GPU to VFIO
-  3. Unbind GPU from VFIO             (unavailable)
-  4. Return GPU to host driver
-  5. Refresh status
+const CHOICES: &str = "  1. Check this computer
+  2. Move the GPU to the VM side
+  3. Set up or repair DynamicGPU's settings
+  4. Return the GPU to Linux
+  5. Refresh
   6. Exit
 ";
 
@@ -158,9 +161,19 @@ impl Menu<'_> {
             };
             writeln!(self.out)?;
             match line.as_str() {
-                "1" => self.unavailable("Use 2 to give the GPU to a VM.")?,
+                "1" => self.check(&now)?,
                 "2" => self.switch(&now, Direction::ToVm)?,
-                "3" => self.unavailable("Use 4 to return the GPU to Linux.")?,
+                "3" => {
+                    let root = self.backend.root();
+                    Assistant {
+                        root: &root,
+                        state_dir: self.state_dir,
+                        helper: &mut *self.backend,
+                        input: &mut *self.input,
+                        out: &mut *self.out,
+                    }
+                    .run()?;
+                }
                 "4" => self.switch(&now, Direction::ToHost)?,
                 "5" => continue,
                 "6" => return Ok(()),
@@ -224,9 +237,14 @@ impl Menu<'_> {
             (true, Some(why)) => format!("blocked, because {why}"),
             (true, None) => "blocked, but no longer needed".into(),
             (false, Some(why)) => format!("NOT BLOCKED, although {why}"),
-            (false, None) => "allowed".into(),
+            (false, None) => "allowed (the GPU is with Linux; blocked while it is away)".into(),
         };
         writeln!(self.out, "Sleep:        {sleep}")?;
+        self.ready(now)?;
+        self.holders(now)?;
+        if let Some(why) = self.backend.cannot_change() {
+            writeln!(self.out, "Switching:    not possible: {why}")?;
+        }
         if status.switching_now {
             writeln!(self.out, "\nA switch is running right now.")?;
         }
@@ -238,12 +256,118 @@ impl Menu<'_> {
         Ok(())
     }
 
-    fn unavailable(&mut self, instead: &str) -> io::Result<()> {
+    /// Who has the GPU open, and what that means for a switch.
+    fn holders(&mut self, now: &Snapshot) -> io::Result<()> {
+        // With VFIO, the state already says whether a VM has it.
+        let Some(gpu) = now.primary().filter(|g| g.owner == Owner::Linux) else {
+            return Ok(());
+        };
+        let kinds = [
+            Holder::Desktop,
+            Holder::Program,
+            Holder::Service,
+            Holder::Sound,
+        ];
+        let mut label = "Open in:";
+        for kind in kinds {
+            let mut names: Vec<&str> = (gpu.users.iter())
+                .filter(|u| u.holder == kind)
+                .map(|u| u.name.as_str())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            if !names.is_empty() {
+                let names = names.join(", ");
+                writeln!(self.out, "{label:<13} {names} ({})", kind.note())?;
+                label = "";
+            }
+        }
+        if !gpu.usage_complete {
+            writeln!(self.out, "{label:<13} not fully known without root")?;
+        }
+        if gpu.users.iter().any(|u| u.holder == Holder::Desktop) {
+            writeln!(self.out, "Note: {}", tie_desktop(&self.backend.root()))?;
+        }
+        Ok(())
+    }
+
+    fn readiness(&self) -> Result<readiness::Readiness, String> {
+        let account = self.backend.account();
+        let root = self.backend.root();
+        readiness::read(&root, self.state_dir, self.registry, account.as_ref())
+            .map_err(|e| e.to_string())
+    }
+
+    /// One line; choice 1 has the details.
+    fn ready(&mut self, now: &Snapshot) -> io::Result<()> {
+        if !matches!(now.state(), Some(GpuState::Linux(..))) {
+            return Ok(());
+        }
+        let line = match self.readiness() {
+            Err(e) => format!("unknown: {e}"),
+            Ok(r) if r.only_needs().is_some() => format!(
+                "almost done: {} to finish the setup",
+                r.only_needs().map_or("", |n| n.action())
+            ),
+            Ok(r) => match (r.verdict, r.problems()) {
+                (Verdict::Ready, _) => "set up, and verified on this hardware".into(),
+                (Verdict::Unverified, _) => {
+                    "set up, not verified on this exact hardware. Choose 1 to run every check"
+                        .into()
+                }
+                (Verdict::Experimental, _) => {
+                    "NOT SUPPORTED YET: this GPU vendor was never tested on real hardware".into()
+                }
+                (Verdict::Blocked, 1) => "BLOCKED by 1 problem. Choose 1 to see it".into(),
+                (Verdict::Blocked, n) => format!("BLOCKED by {n} problems. Choose 1 to see them"),
+            },
+        };
+        writeln!(self.out, "Readiness:    {line}")
+    }
+
+    /// Everything that can be known without moving the GPU, ending with the
+    /// checks of a real switch. Changes nothing.
+    fn check(&mut self, now: &Snapshot) -> io::Result<()> {
+        let mut result = match self.readiness() {
+            Ok(result) => result,
+            Err(e) => return writeln!(self.out, "This computer could not be checked: {e}"),
+        };
+        for item in &result.items {
+            let mark = match item.level {
+                Level::Ok => "ok     ",
+                Level::Note => "note   ",
+                Level::Problem => "PROBLEM",
+            };
+            writeln!(self.out, "{mark}  {}", item.text)?;
+        }
+        writeln!(self.out)?;
+        if !matches!(now.state(), Some(GpuState::Linux(..))) {
+            return writeln!(
+                self.out,
+                "The checks of a real switch run only while a confirmed primary GPU is with Linux."
+            );
+        }
+        if self.backend.cannot_write().is_some() {
+            return writeln!(
+                self.out,
+                "INCOMPLETE: without root, not every program that uses the GPU can be seen, so the\n\
+                 checks of a real switch did not run. Start DynamicGPU with sudo."
+            );
+        }
+        writeln!(self.out, "Running every check of a real switch...")?;
+        let report = self.call(Direction::ToVm, false, true);
+        if report.outcome == Outcome::Ready {
+            writeln!(self.out, "ok       All of them passed.")?;
+        } else {
+            result.verdict = Verdict::Blocked;
+            for reason in &report.reasons {
+                writeln!(self.out, "PROBLEM  {reason}")?;
+            }
+        }
         writeln!(
             self.out,
-            "Unavailable: this would leave the GPU driverless. DynamicGPU never does\n\
-             that on purpose; if anything goes wrong, it returns the GPU to a driver.\n\
-             Nothing was changed. {instead}"
+            "\n{}\nNothing was changed.",
+            result.verdict.describe()
         )
     }
 
@@ -271,14 +395,30 @@ impl Menu<'_> {
             writeln!(self.out, "Not started. The GPU was not changed.")?;
             return self.reasons(&report);
         }
-        let trial = direction == Direction::ToVm && self.needs_trial();
+        // Coming back is never made harder.
+        let support = match direction {
+            Direction::ToVm => self.support(),
+            Direction::ToHost => Some(Support::Verified),
+        };
+        let trial = !matches!(
+            support,
+            Some(Support::Verified | Support::Unverified | Support::RevalidationRequired)
+        );
         let word = if trial {
             writeln!(
                 self.out,
-                "This hardware has not been verified with DynamicGPU yet."
+                "NOT SUPPORTED YET: DynamicGPU has never moved a GPU of this vendor on real\n\
+                 hardware. It may freeze the computer. Continue only to help testing.\n"
             )?;
             "trial"
         } else {
+            if support != Some(Support::Verified) {
+                writeln!(
+                    self.out,
+                    "This exact hardware and software has not been verified. If the desktop or a driver\n\
+                     stops responding, restart the computer: it always starts with the GPU on Linux.\n"
+                )?;
+            }
             word
         };
         writeln!(self.out, "Every check passed. Save your work first.")?;
@@ -304,7 +444,15 @@ impl Menu<'_> {
         if let Some(log) = report.log.iter().find(|l| l.starts_with("Log: ")) {
             writeln!(self.out, "{log}")?;
         }
-        self.confirm(direction)
+        self.confirm(direction)?;
+        if (direction, report.outcome) == (Direction::ToVm, Outcome::Completed) {
+            writeln!(
+                self.out,
+                "\nYou can start the VM now. When you are done, shut it down and choose 4 here to\n\
+                 return the GPU to Linux. The computer does not sleep until then."
+            )?;
+        }
+        Ok(())
     }
 
     /// Read the hardware again, without trusting the result of the switch.
@@ -353,15 +501,11 @@ impl Menu<'_> {
         self.backend.switch(&request)
     }
 
-    /// The check passed, so only hardware that is allowed with care is left.
-    fn needs_trial(&self) -> bool {
-        let root = self.backend.root();
-        let Ok(inventory) = hardware::discover(&root) else {
-            return true;
-        };
+    /// How well this hardware is known. `None` if that cannot be said.
+    fn support(&self) -> Option<Support> {
+        let inventory = hardware::discover(&self.backend.root()).ok()?;
         let saved = RoleStore::new(self.state_dir).load().ok().flatten();
-        let selection = select(&inventory, saved.as_ref(), self.registry);
-        selection.status != Support::Verified
+        Some(select(&inventory, saved.as_ref(), self.registry).status)
     }
 
     /// One line, trimmed. `None` at the end of the input.

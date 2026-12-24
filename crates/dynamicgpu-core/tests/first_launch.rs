@@ -135,7 +135,7 @@ fn typing_yes_saves_the_suggested_roles_and_opens_the_menu() {
         out.contains("Saved to ") && out.contains("roles.json"),
         "{out}"
     );
-    assert!(out.contains("Opening the menu"), "{out}");
+    assert!(out.contains("The roles are confirmed"), "{out}");
     assert_eq!(pc.saved(), expected(&laptop(), IGPU, CARD));
 }
 
@@ -157,7 +157,7 @@ fn declining_saves_nothing_and_explains_what_is_needed() {
             "{out}"
         );
         assert!(out.contains(BY_HAND), "{out}");
-        assert!(!out.contains("Opening the menu"), "{out}");
+        assert!(!out.contains("The roles are confirmed"), "{out}");
     }
 }
 
@@ -210,7 +210,7 @@ fn a_failed_save_is_reported_and_saves_nothing() {
         "{out}"
     );
     assert!(out.contains("Nothing was changed."), "{out}");
-    assert!(!out.contains("Opening the menu"), "{out}");
+    assert!(!out.contains("The roles are confirmed"), "{out}");
     assert!(roles.is_dir());
 }
 
@@ -338,6 +338,24 @@ fn roles_for_other_hardware_are_confirmed_again() {
 
 struct Test<'a> {
     sim: &'a mut Sim,
+}
+
+impl dynamicgpu_core::assistant::Helper for Test<'_> {
+    fn account(&self) -> Option<dynamicgpu_core::setup::Account> {
+        None
+    }
+    fn cannot_write(&self) -> Option<String> {
+        None
+    }
+    fn name_host_gpu(
+        &mut self,
+        _: &dynamicgpu_core::hardware::Gpu,
+    ) -> std::result::Result<(), String> {
+        panic!("nothing was written")
+    }
+    fn restart_service(&mut self, unit: &str) -> std::result::Result<(), String> {
+        panic!("{unit} is not DynamicGPU's to restart here")
+    }
 }
 
 impl Backend for Test<'_> {

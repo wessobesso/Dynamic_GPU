@@ -8,10 +8,12 @@ use std::path::PathBuf;
 
 use common::sim::*;
 use common::{Machine, Replay, AUDIO};
+use dynamicgpu_core::assistant::{Assistant, Helper, Shown};
 use dynamicgpu_core::discovery::SystemRoot;
-use dynamicgpu_core::hardware::{discover, Inventory};
-use dynamicgpu_core::roles::{suggest, RoleStore, Roles, Suggestion};
-use dynamicgpu_core::setup::{self, Account, Item, Level};
+use dynamicgpu_core::hardware::{discover, Gpu, Inventory};
+use dynamicgpu_core::readiness::{self, Verdict};
+use dynamicgpu_core::roles::{suggest, RoleStore, Roles, SavedRoles, Suggestion};
+use dynamicgpu_core::setup::{self, Account, Item, Level, Pending};
 use dynamicgpu_core::shared::record::StateStore;
 use dynamicgpu_core::status::{self, Owner, Role};
 use dynamicgpu_core::switching::{Direction::*, Outcome};
@@ -44,6 +46,9 @@ fn machine() -> Machine {
         .with(|m| {
             for program in [
                 "sudo",
+                "timeout",
+                "udevadm",
+                "plasmashell",
                 "modprobe",
                 "journalctl",
                 "loginctl",
@@ -54,6 +59,7 @@ fn machine() -> Machine {
                 "qdbus6",
                 "wayland-info",
                 "wpctl",
+                "pw-reserve",
                 "nvidia-smi",
                 "nvidia-modprobe",
                 "qemu-system-x86_64",
@@ -181,6 +187,53 @@ fn installing_and_removing_leaves_no_trace() {
     let lock = pc.state.join("lock");
     assert!(left.iter().all(|p| lock.starts_with(p)), "{left:?}");
     assert!(setup::remove(&pc.root, &pc.state).is_err());
+}
+
+#[test]
+fn setup_is_offered_once_and_only_where_nothing_is_set_up() {
+    let offered = |pc: &Pc| {
+        let inventory = discover(&pc.root).unwrap();
+        let roles = roles(&inventory);
+        match setup::pending(&pc.root, roles, &pc.account, &pc.state) {
+            Pending::Install(files) => Some(files.len()),
+            Pending::Update(_) => panic!("nothing is out of date"),
+            _ => None,
+        }
+    };
+    let fresh = pc(machine());
+    assert_eq!(offered(&fresh), Some(2));
+    assert!(fresh.text(RULE).is_none(), "an offer writes nothing");
+    fresh.install().unwrap();
+    assert_eq!(offered(&fresh), None);
+
+    // Somebody else's file, or root's own desktop, is not DynamicGPU's to change.
+    let taken = pc(machine().with(|m| {
+        m.file(SESSION, "mine");
+    }));
+    assert_eq!(offered(&taken), None);
+    let mut root = pc(machine());
+    root.account.uid = 0;
+    assert_eq!(offered(&root), None);
+}
+
+#[test]
+fn a_session_from_before_the_setup_is_noticed() {
+    let mut machine = machine().process(1, "systemd", &[], "");
+    machine = machine.with(|m| {
+        m.file("/dev/dri/host-card", "226:0");
+    });
+    let inventory = discover(&Replay::new(machine.fixture()).root()).unwrap();
+    let card = roles(&inventory).primary.display.card.clone().unwrap();
+    let node = machine.fixture().files[&format!("/dev/dri/{card}")].clone();
+    let old = pc(machine.process(50, "Xwayland", &[&node], ""));
+    assert!(setup::tie_desktop(&old.root).contains("setup install"));
+    old.install().unwrap();
+    assert!(
+        old.problems()[0].contains("Log out and back in"),
+        "{:?}",
+        old.problems()
+    );
+    assert!(setup::tie_desktop(&old.root).contains("started without them"));
 }
 
 #[test]
@@ -550,4 +603,516 @@ fn a_running_switch_is_visible_to_others() {
     assert_eq!(sim.run(ToVm).outcome, Outcome::Refused);
     drop(lock);
     assert_eq!(sim.check(ToVm).outcome, Outcome::Ready);
+}
+
+// ---------------------------------------------------------------- updates
+
+fn pending(pc: &Pc) -> Pending {
+    let inventory = discover(&pc.root).unwrap();
+    setup::pending(&pc.root, roles(&inventory), &pc.account, &pc.state)
+}
+
+fn put(pc: &Pc, path: &str, text: &str) {
+    let path = pc.root.path(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Make an installed file look as if an older version had written it.
+fn age(pc: &Pc, path: &str) {
+    let record = pc.state.join("setup.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    for f in json["files"].as_array_mut().unwrap() {
+        if f["path"] == path {
+            f["text"] = "from an older version".into();
+        }
+    }
+    fs::write(&record, json.to_string()).unwrap();
+    put(pc, path, "from an older version");
+}
+
+#[test]
+fn an_upgrade_replaces_only_dynamicgpus_own_files() {
+    let pc = pc(machine());
+    let before = pc.tree();
+    pc.install().unwrap();
+    let current = pc.text(SESSION).unwrap();
+    assert_eq!(pending(&pc), Pending::Nothing);
+
+    age(&pc, SESSION);
+    assert!(matches!(pending(&pc), Pending::Update(_)));
+    assert!(pc.problems()[0].contains("Choose 3 in the menu"));
+    assert_eq!(pc.install().unwrap(), [RULE, SESSION]);
+    assert_eq!(pc.text(SESSION).unwrap(), current);
+
+    // An edited file is the user's now, also while another one is out of date.
+    age(&pc, RULE);
+    put(&pc, SESSION, "edited");
+    assert!(pc.install().unwrap_err().contains("changed after"));
+    assert_eq!(pc.text(SESSION).unwrap(), "edited");
+    assert_eq!(pc.text(RULE).unwrap(), "from an older version");
+
+    // After an update, removal still leaves nothing behind.
+    put(&pc, SESSION, &current);
+    pc.install().unwrap();
+    setup::remove(&pc.root, &pc.state).unwrap();
+    let lock = pc.state.join("lock");
+    let left: Vec<_> = (pc.tree().into_iter())
+        .filter(|p| !before.contains(p) && !lock.starts_with(p))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn libvirt_installed_later_is_an_update() {
+    let pc = pc(machine());
+    pc.install().unwrap();
+    put(&pc, "/usr/bin/virsh", "");
+    put(&pc, "/usr/bin/dynamicgpu", "");
+    assert!(matches!(pending(&pc), Pending::Update(f) if f.len() == 3));
+
+    // If the new file cannot be written, the old ones are put back.
+    put(&pc, "/etc/libvirt/hooks", "a file");
+    let why = pc.install().unwrap_err();
+    assert!(why.contains("previous files were put back"), "{why}");
+    assert!(pc.text(RULE).is_some() && pc.text(SESSION).is_some());
+    fs::remove_file(pc.root.path("/etc/libvirt/hooks")).unwrap();
+
+    assert_eq!(pc.install().unwrap(), [RULE, SESSION, GUARD]);
+    assert_eq!(pending(&pc), Pending::Nothing);
+}
+
+#[test]
+fn another_accounts_settings_are_not_taken_over() {
+    let mut pc = pc(machine());
+    pc.install().unwrap();
+    pc.account.home = "/home/other".into();
+    assert!(pc.install().unwrap_err().contains("another account"));
+    assert!(pc.text(SESSION).is_some());
+}
+
+// ---------------------------------------------------------------- active, not only installed
+
+/// /proc/stat of a computer that started this many seconds ago.
+fn booted(seconds: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format!("cpu 1 2 3\nbtime {}\n", now.unwrap().as_secs() - seconds)
+}
+
+/// A process with an owner, a start time and an environment.
+fn process(pc: &Pc, pid: u32, name: &str, uid: u32, started: u64, environment: &str) {
+    let dir = format!("/proc/{pid}");
+    put(pc, &format!("{dir}/comm"), name);
+    put(
+        pc,
+        &format!("{dir}/status"),
+        &format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+    );
+    let stat = format!("{pid} ({name}) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {started} 0 0");
+    put(pc, &format!("{dir}/stat"), &stat);
+    put(pc, &format!("{dir}/environ"), environment);
+    put(pc, &format!("{dir}/maps"), "");
+    put(pc, &format!("{dir}/fd/0"), "/dev/null");
+}
+
+#[test]
+fn a_libvirt_that_does_not_know_the_check_is_a_problem() {
+    let pc = pc(machine());
+    put(&pc, "/usr/bin/virsh", "");
+    put(&pc, "/usr/bin/dynamicgpu", "");
+    pc.install().unwrap();
+    put(&pc, "/dev/dri/host-card", "226:0");
+    put(&pc, "/proc/stat", &booted(1000));
+
+    for (name, unit) in [
+        ("libvirtd", "libvirtd.service"),
+        ("virtqemud", "virtqemud.service"),
+    ] {
+        // Started 990 seconds before the file was written.
+        process(&pc, 900, name, 0, 1000, "");
+        assert_eq!(setup::libvirt_unaware(&pc.root), Some(unit));
+        assert!(pc.problems()[0].contains(unit), "{:?}", pc.problems());
+        // Started after it.
+        process(&pc, 900, name, 0, 100_500, "");
+        assert_eq!(setup::libvirt_unaware(&pc.root), None);
+        assert_eq!(pc.problems(), [""; 0]);
+    }
+    // Started on demand later: it will read the hooks then.
+    fs::remove_dir_all(pc.root.path("/proc/900")).unwrap();
+    assert_eq!(setup::libvirt_unaware(&pc.root), None);
+}
+
+#[test]
+fn installed_settings_count_only_when_the_session_uses_them() {
+    let pc = pc(machine());
+    pc.install().unwrap();
+    let uid = pc.account.uid;
+    let active = "LANG=C\0KWIN_DRM_DEVICES=/dev/dri/host-card\0";
+
+    put(&pc, "/dev/dri/host-card", "226:1");
+    assert!(pc.problems()[0].contains("names another GPU"));
+    put(&pc, "/dev/dri/host-card", "226:0");
+    // Nobody is logged in: not a problem, but not confirmed either.
+    let notes = |pc: &Pc| {
+        pc.check()
+            .iter()
+            .any(|i| i.level == Level::Note && i.text.contains("no Plasma session"))
+    };
+    assert!(pc.problems().is_empty() && notes(&pc));
+
+    process(&pc, 60, "plasmashell", uid, 5, "LANG=C\0");
+    process(&pc, 61, "wireplumber", uid, 5, "");
+    assert!(
+        pc.problems()[0].contains("Log out and back in"),
+        "{:?}",
+        pc.problems()
+    );
+    process(&pc, 60, "plasmashell", uid, 5, active);
+    assert!(
+        pc.problems().is_empty() && !notes(&pc),
+        "{:?}",
+        pc.problems()
+    );
+
+    // Sound has to be served by PipeWire's session manager.
+    fs::remove_dir_all(pc.root.path("/proc/61")).unwrap();
+    assert!(pc.problems()[0].contains("WirePlumber is not running"));
+    process(&pc, 61, "pulseaudio", uid, 5, "");
+    assert!(pc.problems()[0].contains("install pipewire-pulse"));
+}
+
+#[test]
+fn missing_graphics_drivers_name_their_package() {
+    let pc = pc(machine());
+    fs::remove_file(pc.root.path("/usr/share/vulkan/icd.d/intel_icd.json")).unwrap();
+    let vulkan = |i: &Item| i.level == Level::Note && i.text.contains("package vulkan-intel");
+    assert!(pc.check().iter().any(vulkan));
+    fs::remove_file(pc.root.path("/usr/share/glvnd/egl_vendor.d/50_mesa.json")).unwrap();
+    assert!(pc.problems()[0].contains("package mesa"));
+    assert!(matches!(pending(&pc), Pending::Cannot(why) if why.contains("package mesa")));
+}
+
+#[test]
+fn the_desktop_user_is_found_without_sudo() {
+    let pc = pc(machine());
+    assert_eq!(Account::desktop_uid(&pc.root), None);
+    process(&pc, 60, "plasmashell", 1000, 5, "");
+    assert_eq!(Account::desktop_uid(&pc.root), Some(1000));
+    // Two desktops: nobody is guessed.
+    process(&pc, 61, "plasmashell", 1001, 5, "");
+    assert_eq!(Account::desktop_uid(&pc.root), None);
+    let found = Account::parse("ann:x:1000:985:Ann:/home/ann:/bin/zsh\n").unwrap();
+    assert_eq!(
+        (found.uid, found.gid, found.home.as_str()),
+        (1000, 985, "/home/ann")
+    );
+    assert_eq!(Account::parse("broken"), None);
+}
+
+// ---------------------------------------------------------------- the guided setup
+
+struct Pretend<'a> {
+    pc: &'a Pc,
+    root: bool,
+    account: bool,
+    restarted: Vec<String>,
+}
+
+impl Helper for Pretend<'_> {
+    fn account(&self) -> Option<Account> {
+        self.account.then(|| self.pc.account.clone())
+    }
+    fn cannot_write(&self) -> Option<String> {
+        (!self.root).then(|| "this needs root.".into())
+    }
+    fn name_host_gpu(&mut self, _: &Gpu) -> Result<(), String> {
+        put(self.pc, "/dev/dri/host-card", "226:0");
+        Ok(())
+    }
+    fn restart_service(&mut self, unit: &str) -> Result<(), String> {
+        self.restarted.push(unit.into());
+        process(self.pc, 900, "libvirtd", 0, 100_500, "");
+        Ok(())
+    }
+}
+
+fn pretend(pc: &Pc) -> Pretend<'_> {
+    Pretend {
+        pc,
+        root: true,
+        account: true,
+        restarted: Vec::new(),
+    }
+}
+
+/// `first` runs it as part of the first launch.
+fn guide(helper: &mut Pretend<'_>, input: &str, first: bool) -> (bool, String) {
+    let (shown, done, out) = guided(helper, input, first);
+    (done || shown != Shown::Nothing, out)
+}
+
+/// How the first launch ended, or whether `run` did everything, and the text.
+fn guided(helper: &mut Pretend<'_>, input: &str, first: bool) -> (Shown, bool, String) {
+    let pc = helper.pc;
+    let mut out = Vec::new();
+    let mut assistant = Assistant {
+        root: &pc.root,
+        state_dir: &pc.state,
+        helper,
+        input: &mut input.as_bytes(),
+        out: &mut out,
+    };
+    let (shown, done) = match first {
+        true => (assistant.first_launch().unwrap(), false),
+        false => (Shown::Nothing, assistant.run().unwrap()),
+    };
+    (shown, done, String::from_utf8(out).unwrap())
+}
+
+fn confirm_roles(pc: &Pc) {
+    let inventory = discover(&pc.root).unwrap();
+    let saved = SavedRoles::confirmed(roles(&inventory), "2026-12-24".into());
+    fs::create_dir_all(&pc.state).unwrap();
+    RoleStore::new(&pc.state).save(&saved).unwrap();
+}
+
+/// From a fresh installation to a computer that only needs one new login.
+#[test]
+fn a_fresh_computer_is_set_up_by_answering_yes() {
+    let pc = pc(machine());
+    put(&pc, "/usr/bin/virsh", "");
+    put(&pc, "/usr/bin/dynamicgpu", "");
+    put(&pc, "/proc/stat", &booted(1000));
+    process(&pc, 900, "libvirtd", 0, 1, "");
+    process(&pc, 60, "plasmashell", pc.account.uid, 5, "LANG=C\0");
+    process(&pc, 61, "wireplumber", pc.account.uid, 5, "");
+    let ready = |pc: &Pc| {
+        let account = Some(&pc.account);
+        let now = readiness::read(&pc.root, &pc.state, &usable_registry(), account).unwrap();
+        now.verdict
+    };
+
+    // Without confirmed roles nothing is offered.
+    let mut helper = pretend(&pc);
+    assert_eq!(guide(&mut helper, "yes\n", true), (false, String::new()));
+    assert!(guide(&mut helper, "yes\n", false)
+        .1
+        .contains("confirm the GPU roles first"));
+    confirm_roles(&pc);
+    assert_eq!(ready(&pc), Verdict::Blocked);
+
+    // Every change has its own question, and "no" is respected.
+    let before = pc.tree();
+    for answer in ["no\n", "\n", "", "YES\n"] {
+        let (_, out) = guide(&mut helper, answer, true);
+        assert!(
+            out.contains(RULE) && out.contains(SESSION) && out.contains(GUARD),
+            "{out}"
+        );
+        assert!(out.contains("Nothing was written."), "{out}");
+    }
+    assert_eq!(pc.tree(), before);
+
+    let (_, out) = guide(&mut helper, "yes\nno\n", true);
+    assert!(
+        out.contains("Written.") && out.contains("libvirt was not restarted"),
+        "{out}"
+    );
+    assert!(helper.restarted.is_empty());
+    // Asked again, and only about what is left.
+    let (shown, _, out) = guided(&mut helper, "yes\n", true);
+    // The user hears why, when and what next, and need not open the menu.
+    assert_eq!(shown, Shown::OnlyNeeds(setup::Renewal::LogOut));
+    for part in ["ONE STEP LEFT: log out", "Why: ", "When: ", "Then: "] {
+        assert!(out.contains(part), "{part} {out}");
+    }
+    assert!(
+        out.contains("settings are in place") && !out.contains("it writes"),
+        "{out}"
+    );
+    assert_eq!(helper.restarted, ["libvirtd.service"]);
+    // Installed, but the old session is still running: not ready.
+    assert!(!out.contains("Setup is complete"), "{out}");
+    assert_eq!(ready(&pc), Verdict::Blocked);
+
+    process(
+        &pc,
+        60,
+        "plasmashell",
+        pc.account.uid,
+        9,
+        "KWIN_DRM_DEVICES=/dev/dri/host-card\0",
+    );
+    assert_eq!(ready(&pc), Verdict::Unverified);
+    assert_eq!(guide(&mut helper, "", true), (false, String::new()));
+    let (done, out) = guide(&mut helper, "", false);
+    assert!(
+        done && out.contains("nothing else needs setting up"),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_guided_setup_explains_what_it_cannot_do() {
+    let pc = pc(machine());
+    confirm_roles(&pc);
+    let before = pc.tree();
+    let mut nobody = pretend(&pc);
+    nobody.account = false;
+    assert!(guide(&mut nobody, "yes\n", false)
+        .1
+        .contains("whose desktop"));
+    let mut user = pretend(&pc);
+    user.root = false;
+    let (done, out) = guide(&mut user, "yes\n", false);
+    assert!(
+        !done && out.contains("needs root") && !out.contains("Type"),
+        "{out}"
+    );
+    assert_eq!(guide(&mut user, "yes\n", true), (false, String::new()));
+    assert_eq!(pc.tree(), before);
+
+    // libvirt is never restarted under a running VM.
+    put(&pc, "/usr/bin/virsh", "");
+    put(&pc, "/usr/bin/dynamicgpu", "");
+    put(&pc, "/proc/stat", &booted(1000));
+    process(&pc, 900, "libvirtd", 0, 1, "");
+    process(&pc, 901, "qemu-system-x86", 0, 1, "");
+    let mut root = pretend(&pc);
+    let (done, out) = guide(&mut root, "yes\nyes\n", false);
+    assert!(!done && out.contains("A VM is running"), "{out}");
+    assert!(root.restarted.is_empty());
+}
+
+/// A computer with nothing but the base system: every gap is a named problem.
+#[test]
+fn a_bare_system_is_blocked_and_every_gap_is_named() {
+    let bare = pc(Machine::intel()
+        .intel_igpu("xe")
+        .screen("0000:00:02.0", "eDP-1")
+        .nvidia("0000:00:01.0", "01", 12)
+        .with(|m| {
+            m.file("/etc/os-release", "ID=arch");
+        }));
+    let result = readiness::read(
+        &bare.root,
+        &bare.state,
+        &usable_registry(),
+        Some(&bare.account),
+    )
+    .unwrap();
+    assert_eq!(result.verdict, Verdict::Blocked);
+    for r in
+        dynamicgpu_core::requirements::requirements(Some(dynamicgpu_core::hardware::Vendor::Nvidia))
+    {
+        use dynamicgpu_core::requirements::Need;
+        let named = result.items.iter().any(|i| {
+            i.level == Level::Problem && i.text.contains(&format!("{} is missing", r.name))
+        });
+        let required = matches!(r.need, Need::Install | Need::Manual(_));
+        assert_eq!(named, required, "{}", r.name);
+    }
+}
+
+#[test]
+fn a_restart_is_explained_and_other_problems_come_first() {
+    let pc = pc(machine());
+    confirm_roles(&pc);
+    struct NoUdev<'a>(Pretend<'a>);
+    impl Helper for NoUdev<'_> {
+        fn account(&self) -> Option<Account> {
+            self.0.account()
+        }
+        fn cannot_write(&self) -> Option<String> {
+            None
+        }
+        fn name_host_gpu(&mut self, _: &Gpu) -> Result<(), String> {
+            Err("no udev".into())
+        }
+        fn restart_service(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+    let run = |input: &str| {
+        let mut out = Vec::new();
+        let shown = Assistant {
+            root: &pc.root,
+            state_dir: &pc.state,
+            helper: &mut NoUdev(pretend(&pc)),
+            input: &mut input.as_bytes(),
+            out: &mut out,
+        }
+        .first_launch()
+        .unwrap();
+        (shown, String::from_utf8(out).unwrap())
+    };
+    // Something the user has to do: named, with the restart after it.
+    fs::remove_file(pc.root.path("/usr/bin/timeout")).unwrap();
+    let (shown, out) = run("yes\n");
+    assert_eq!(shown, Shown::Something);
+    let (first, last) = (
+        out.find("timeout is missing"),
+        out.find("After that, restart"),
+    );
+    assert!(first.is_some() && first < last, "{out}");
+    let blocked = |pc: &Pc| {
+        readiness::read(&pc.root, &pc.state, &usable_registry(), Some(&pc.account)).unwrap()
+    };
+    assert_eq!(blocked(&pc).only_needs(), None);
+
+    put(&pc, "/usr/bin/timeout", "");
+    setup::remove(&pc.root, &pc.state).unwrap();
+    let (shown, out) = run("yes\n");
+    assert_eq!(shown, Shown::OnlyNeeds(setup::Renewal::Restart));
+    assert!(
+        out.contains("ONE STEP LEFT: restart the computer once"),
+        "{out}"
+    );
+    let now = blocked(&pc);
+    assert_eq!(now.verdict, Verdict::Blocked);
+    assert_eq!(now.only_needs(), Some(setup::Renewal::Restart));
+    // The next launch does not ask again.
+    assert_eq!(run("").0, Shown::Nothing);
+}
+
+/// No settings are offered for a GPU DynamicGPU does not support yet, but
+/// somebody who wants to help testing can still ask for them.
+#[test]
+fn unsupported_vendors_are_not_set_up_by_themselves() {
+    use dynamicgpu_core::selection::{select, Registry};
+    use dynamicgpu_core::welcome;
+    let say = |pc: &Pc| {
+        let inventory = discover(&pc.root).unwrap();
+        let saved = RoleStore::new(&pc.state).load().unwrap();
+        let mut out = Vec::new();
+        let selection = select(&inventory, saved.as_ref(), &Registry::current());
+        welcome::compatibility(&mut out, &selection).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let amd = pc(Machine::intel()
+        .intel_igpu("i915")
+        .screen("0000:00:02.0", "eDP-1")
+        .amd_card("0000:00:01.0", 1, 30)
+        .with(|m| {
+            m.file("/etc/os-release", "ID=arch");
+            m.file("/usr/share/glvnd/egl_vendor.d/50_mesa.json", "{}");
+        }));
+    confirm_roles(&amd);
+    let (shown, _, out) = guided(&mut pretend(&amd), "yes\n", true);
+    assert_eq!((shown, out.as_str()), (Shown::Nothing, ""));
+    assert!(say(&amd).starts_with("NOT SUPPORTED YET"), "{}", say(&amd));
+    let read = |pc: &Pc| {
+        readiness::read(&pc.root, &pc.state, &usable_registry(), Some(&pc.account)).unwrap()
+    };
+    assert_ne!(read(&amd).verdict, Verdict::Ready);
+    assert!(guide(&mut pretend(&amd), "yes\n", false)
+        .1
+        .contains("Written."));
+
+    let nvidia = pc(machine());
+    assert!(say(&nvidia).contains("not settled yet"));
+    confirm_roles(&nvidia);
+    let text = say(&nvidia);
+    assert!(text.starts_with("Supported, but not verified"), "{text}");
 }

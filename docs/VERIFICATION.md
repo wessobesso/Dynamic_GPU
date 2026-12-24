@@ -1,6 +1,6 @@
 # Verification record
 
-**Updated:** 2026-12-20
+**Updated:** 2026-12-24
 
 This is the authoritative record of what works. Where an older plan or report disagrees, this file wins.
 
@@ -55,7 +55,62 @@ Also confirmed on the same machine:
 - `dynamicgpu status` listed a started `sh` and both of its children, but not an unrelated `sleep`. After the parent was killed with SIGKILL, the two children were still listed. Once they had gone, nothing was listed.
 - While another process held DynamicGPU's lock exclusively, `run` refused with exit code 125. The program started by `run` could take the lock exclusively, so the lock is released when the program starts.
 
-**Not verified on hardware:** that a real `switch-to-vm` is refused while a started program runs. That needs a hardware test build and root. It has passed simulated tests only (`crates/dynamicgpu-core/tests/offload.rs`). AMD and Intel primary GPUs are refused by `run`.
+**Not verified on hardware:** that a real `switch-to-vm` is refused while a started program runs. That needs root. It has passed simulated tests only (`crates/dynamicgpu-core/tests/offload.rs`). AMD and Intel primary GPUs are refused by `run`.
+
+## After the change to CachyOS
+
+On 2026-12-23 the reference laptop ran CachyOS, kernel `7.4.0-2-cachyos`, KWin 6.8.4, WirePlumber 0.5.21 and PipeWire 1.6.12. DynamicGPU's desktop files were not installed there.
+
+| Checked on the laptop | Result |
+| --- | --- |
+| Why the GPU could not leave Linux | KWin had no fixed GPU and opened both. `nvidia-powerd` and WirePlumber also had it open |
+| Reservation of the GPU's audio, with the code of the hardware test build, as the desktop user | WirePlumber closed the device within 0.4 s, stayed away while reserved, and took it back afterwards. The default sound output did not change |
+| The settings of the desktop file, in a separate KWin without a screen | KWin 6.8.4 accepts and reports them |
+
+The desktop files, pausing `nvidia-powerd`, the reservation as root and a real switch followed on 2026-12-24.
+
+## Switches with this program
+
+On 2026-12-24 DynamicGPU moved the GPU of the reference laptop to VFIO and back twice, both times **without a VM** and within the same boot.
+
+### First round trip: hardware test build
+
+The hardware test build moved the GPU of the reference laptop to VFIO and back once, **without a VM**. CachyOS, kernel `7.4.0-2-cachyos`, NVIDIA driver 620.85.02, KWin 6.8.4.
+
+| Step | Time | Result |
+| --- | --- | --- |
+| `switch-to-vm --check` | | Every check passed |
+| `switch-to-vm --trial` | 00:09:14 to 00:09:22 | Completed. Both functions on `vfio-pci` |
+| `switch-to-host --trial` | 00:10:47 to 00:10:54 | Completed. `nvidia` and `snd_hda_intel` again |
+
+| Checked | Result |
+| --- | --- |
+| Desktop | The same KWin, Xwayland and Plasma processes throughout. No logout or restart |
+| `nvidia-powerd` | Stopped for the switch, active again afterwards |
+| Sound | The GPU's audio card came back. The default output is unchanged |
+| Sleep | Refused by systemd-logind while the GPU was away, allowed afterwards |
+| `nvidia-smi` | Works after the return |
+| Kernel log | No Xid, crash or hang. On return, two NVRM assertions (`PlatformRequestHandler`: the firmware gave no target temperature or power mode) and two "Unable to read EDID" warnings |
+| Desktop files from `setup install` | Used by the running session: `dynamicgpu setup` confirms that the desktop uses the host GPU, and Xwayland has only the Intel GPU open |
+
+WirePlumber logged three errors when the audio card disappeared, and recovered. libvirt, which was running when the files were installed, had to be restarted by hand to notice its check. The setup now detects this and offers the restart.
+
+### Second round trip: normal package
+
+The installed package `dynamicgpu 0.1.0-3` moved the same GPU from its menu, with the same kernel, driver and desktop. No trial was needed.
+
+| Step | Time | Result |
+| --- | --- | --- |
+| To the VM side | 01:06:03 to 01:06:11 | Completed. Both functions on `vfio-pci` |
+| Back to Linux | 01:06:27 to 01:06:33 | Completed. `nvidia` and `snd_hda_intel` again |
+
+The logs of DynamicGPU, the system journal and the state afterwards show the same as the first time: the same KWin, Xwayland and Plasma processes, `nvidia-powerd` stopped and started again, the GPU's audio card back, `nvidia-smi` working, and sleep allowed again. The kernel log has the same two assertions and two EDID warnings, and no Xid, crash or hang. WirePlumber logged the same three errors. Whether logind refused sleep while the GPU was away was not looked at separately this time.
+
+DynamicGPU keeps its own logs in `/var/lib/dynamicgpu/logs`; `dynamicgpu logs --list` shows them.
+
+### What this does not cover
+
+A VM, many cycles in a row, a program rendering on the GPU after the return, a failed switch and its rollback, suspend after the return, external screens. By the [definition of a full test](COMPATIBILITY.md#8-testing) this hardware is therefore still "not verified". The first round trip needed a separate hardware test build and `--trial`. Now there is one package, and NVIDIA cards need no trial.
 
 ## Read-only discovery
 
@@ -65,7 +120,7 @@ This verifies discovery on one machine. It does not verify any Rust switching co
 
 ## Logged VM sessions
 
-All times are local. Logs are in `/var/tmp/dynamicgpu`.
+These sessions used the scripts in `reports/r0/`, not this program. All times are local. The scripts wrote their logs to `/var/tmp/dynamicgpu`. That folder no longer exists on the laptop (checked on 2026-12-24), so this table is what remains of them.
 
 | To VFIO | Back to host |
 | --- | --- |
@@ -85,11 +140,11 @@ One earlier attempt, on 2026-12-18 at 10:38, stopped at its precheck with `EXIT=
 - An external monitor wired to the NVIDIA GPU.
 - Suspend and resume after the GPU has returned.
 - A switch requested while a host application is using the NVIDIA GPU, either one started with `dynamicgpu run` or one that only opened the GPU's device files.
-- The Rust switching code. It has passed simulated tests only; see [NVIDIA_SWITCHING.md](NVIDIA_SWITCHING.md). The verified path is the scripts in `reports/r0/`.
-- `dynamicgpu setup install` and `setup remove`. They have only run in simulation.
-- Sleep protection. The rules come from the source of systemd 262, the version on this laptop, but the real system has never been asked to sleep while blocked.
+- The Rust switching code beyond the [two round trips](#switches-with-this-program). The path verified with a VM is still the scripts in `reports/r0/`.
+- `setup remove`, updating the settings, and the offered libvirt restart on a real desktop. They have run in simulation; adding, upgrading and removing files also ran in a clean Arch container, without KDE or a GPU.
+- Sleep protection under a real request. systemd-logind answered that sleep was not possible, but nobody asked it to sleep.
 - The check that libvirt runs before starting a VM. It gave the right answer for both VM definitions on this laptop, but libvirt has never called it.
-- The manual FLR command. Normal builds cannot run it, and its preflight cannot pass while `nvidia_drm` is loaded.
+- The manual FLR command. The package cannot run it, and its preflight cannot pass while `nvidia_drm` is loaded.
 
 **On other hardware**
 
@@ -105,4 +160,4 @@ Nothing has been tested on any other machine. AMD and Intel card support has pas
 
 These are separate claims. Simulated results never count as physical verification. Each verification applies to the tested hardware combination and records the kernel, driver and firmware used.
 
-In this file, "verified" means physically verified. The current verification covers the scripts, not the Rust modules, which must earn their own.
+In this file, "verified" means physically verified. The full verification covers the scripts, not the Rust modules, which must earn their own.

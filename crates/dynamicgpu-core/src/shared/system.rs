@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-#[cfg(any(test, feature = "physical-switching"))]
 use std::{
     os::unix::process::CommandExt,
     path::Path,
@@ -77,12 +76,16 @@ pub trait System {
     fn write(&mut self, path: &str, value: &str, wait: Wait) -> Written;
     /// Run a program. `Err` means it could not start or did not finish.
     fn run(&mut self, query: &Query) -> Result<Reply, String>;
+    /// Start a program that has to keep running for a while. [`System::end`]
+    /// ends it; it must also end by itself, in case DynamicGPU dies.
+    fn start(&mut self, query: &Query) -> Result<u32, String>;
+    /// Ask a program from [`System::start`] to stop, and wait for it.
+    fn end(&mut self, id: u32);
     fn pause(&mut self, time: Duration);
 }
 
 /// Write from a separate process, so a write stuck in the kernel cannot take
 /// DynamicGPU down with it. The process is left alone if it does not finish.
-#[cfg(any(test, feature = "physical-switching"))]
 pub(crate) fn write_and_poll(path: &Path, value: &str, wait: Wait) -> Written {
     let child = Command::new("/bin/sh")
         .args(["-c", "printf '%s\\n' \"$1\" >\"$2\"", "sh", value])

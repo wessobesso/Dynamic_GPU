@@ -8,7 +8,8 @@ use super::programs;
 use super::record::Run;
 use super::system::Query;
 use crate::discovery::{sysfs, SystemRoot};
-use crate::hardware::{self, Gpu, Vendor};
+use crate::hardware::{self, Gpu, GpuUsage, GpuUser, Holder, Vendor};
+use crate::setup::{tie_desktop, vm_is_running};
 
 /// Messages that mean the kernel itself is damaged and nothing may be written.
 const CRASH_MESSAGES: [&str; 5] = [
@@ -63,7 +64,7 @@ pub fn display_link(devices: &DeviceGroup, kind: &str) -> String {
     format!("/dev/dri/by-path/pci-{}-{kind}", devices.gpu.address())
 }
 
-fn find_gpu(root: &SystemRoot, devices: &DeviceGroup) -> Step<Gpu> {
+pub(super) fn find_gpu(root: &SystemRoot, devices: &DeviceGroup) -> Step<Gpu> {
     let inventory = hardware::discover(root)
         .or_else(|e| fail(format!("The hardware could not be read: {e}")))?;
     match inventory.gpu(devices.gpu.address()) {
@@ -75,13 +76,34 @@ fn find_gpu(root: &SystemRoot, devices: &DeviceGroup) -> Step<Gpu> {
 /// Nothing may have the GPU, its companions or their VFIO group open.
 pub fn expect_unused(root: &SystemRoot, devices: &DeviceGroup) -> Step {
     let usage = find_gpu(root, devices)?.usage;
-    if !usage.users.is_empty() {
-        let users: Vec<String> = usage
-            .users
+    let users: Vec<&GpuUser> = usage.users.iter().collect();
+    judge_users(root, &usage, &users)
+}
+
+/// Like [`expect_unused`], but leaves out what [`super::release`] can ask to let
+/// go. Only for checks before that; nothing may be detached on its word.
+pub fn expect_releasable(root: &SystemRoot, devices: &DeviceGroup) -> Step {
+    let usage = find_gpu(root, devices)?.usage;
+    let users: Vec<&GpuUser> = (usage.users.iter())
+        .filter(|u| !u.holder.lets_go())
+        .collect();
+    judge_users(root, &usage, &users)
+}
+
+fn judge_users(root: &SystemRoot, usage: &GpuUsage, users: &[&GpuUser]) -> Step {
+    if !users.is_empty() {
+        let names: Vec<String> = users
             .iter()
             .map(|u| format!("{} (PID {}, {})", u.name, u.pid, u.nodes.join(", ")))
             .collect();
-        return fail(format!("The GPU is in use by {}.", users.join("; ")));
+        let mut text = format!("The GPU is in use by {}.", names.join("; "));
+        if users.iter().any(|u| u.holder == Holder::Desktop) {
+            text += &format!(" The desktop itself has it open. {}", tie_desktop(root));
+        }
+        if users.iter().any(|u| u.holder == Holder::Program) {
+            text += " Close the programs first.";
+        }
+        return fail(text);
     }
     if !usage.complete {
         return fail(
@@ -105,7 +127,15 @@ pub fn no_started_programs(root: &SystemRoot, devices: &DeviceGroup) -> Step {
         let which = match search.uninspected.is_empty() {
             // Only a hidden process list leaves nothing to name.
             true => String::new(),
-            false => format!(" ({})", programs::list(&search.uninspected)),
+            false => {
+                let shown = search.uninspected.len().min(5);
+                let more = match search.uninspected.len() - shown {
+                    0 => String::new(),
+                    n => format!(" and {n} more"),
+                };
+                let names = programs::list(&search.uninspected[..shown]);
+                format!(" ({names}{more})")
+            }
         };
         return refuse(format!(
             "Some processes could not be inspected{which}, so programs started with dynamicgpu run may still be running. Root is needed."
@@ -116,13 +146,7 @@ pub fn no_started_programs(root: &SystemRoot, devices: &DeviceGroup) -> Step {
 
 pub fn no_vm_running(run: &mut Run<'_>) -> Step {
     let root = run.system.root();
-    let processes = sysfs::list_dir_names(root.path("/proc")).unwrap_or_default();
-    let is_vm = |pid: &String| {
-        pid.parse::<u32>().is_ok()
-            && sysfs::read_optional(root.path(&format!("/proc/{pid}/comm")))
-                .is_some_and(|name| name.starts_with("qemu-system"))
-    };
-    if processes.iter().any(is_vm) {
+    if vm_is_running(root) {
         return fail("A virtual machine is running.");
     }
     let list = Query::new("virsh", &["-c", "qemu:///system", "list", "--name"]);

@@ -1,12 +1,11 @@
 #!/bin/sh
-# Opens the DynamicGPU menu:  sudo ./dynamicgpu
-# Without sudo it only looks: confirming the GPU roles and switching need root.
+# Sets DynamicGPU up and opens its menu, from the project folder:  ./dynamicgpu
+# The program itself asks for sudo; this script never builds as root.
 #
 # 1. Finds the program: this folder's build from source, or else the
 #    installed package, which needs no build tools.
-# 2. Builds from source only if there is no build, or a normal build is older
-#    than the code. A hardware test build is never rebuilt or replaced. Never
-#    as root.
+# 2. Builds from source only if there is no build, or it is older than the
+#    code. Never as root.
 # 3. If the build tools are missing and there is nothing to start, offers to
 #    install them with pacman. Never updates the system.
 # 4. Starts the menu, which checks everything the program itself needs
@@ -25,13 +24,6 @@ sysroot=${DYNAMICGPU_SYSROOT:-}  # for tests: a fake system for pacman's files
 upgrade="sudo pacman -Syu"
 
 say() { printf '%s\n' "$@"; }
-
-is_test_build() {
-    case "$("$program" --version 2>/dev/null)" in
-        *"hardware test build"*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
 
 is_stale() {
     [ -n "$(find Cargo.toml Cargo.lock crates host/desktop host/libvirt -newer "$program" -print 2>/dev/null | head -n 1)" ]
@@ -281,10 +273,6 @@ build_tools_setup() {
 start() {
     run=$1
     shift
-    if [ "$(id -u)" -ne 0 ]; then
-        say "Note: started without sudo, so DynamicGPU can only look." \
-            "Confirming the GPU roles and switching need root: sudo $DYNAMICGPU_LAUNCHER" ""
-    fi
     exec "$run" menu "$@"
 }
 
@@ -304,13 +292,6 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 
-if [ -x "$program" ] && is_test_build; then
-    if is_stale; then
-        say "Note: this hardware test build is older than the code. It is kept as it is." \
-            "To update it: cargo build --release --features physical-switching"
-    fi
-    start "$program" "$@"
-fi
 if [ -x "$program" ] && ! is_stale; then
     start "$program" "$@"
 fi
@@ -325,7 +306,7 @@ if build_tools_missing; then
     fi
     build_tools_setup
 fi
-say "Building DynamicGPU from source (normal build). The first time this downloads libraries and takes a few minutes."
+say "Building DynamicGPU from source. The first time this downloads libraries and takes a few minutes."
 if ! cargo build --release --quiet --package dynamicgpu-cli || [ ! -x "$program" ]; then
     say "" "The build failed. See the messages above. Nothing else was changed." >&2
     exit 1

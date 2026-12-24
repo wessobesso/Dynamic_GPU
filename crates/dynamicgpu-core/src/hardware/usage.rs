@@ -11,11 +11,56 @@ use crate::discovery::root::{parse_device_number, DeviceNumber};
 use crate::discovery::{sysfs, SystemRoot};
 use crate::types::PciAddress;
 
+/// Why a process has the GPU open, which decides what can be done about it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holder {
+    /// KWin or Xwayland, or systemd and logind, which keep KWin's display
+    /// devices open on its behalf. Gone once KWin runs on the host GPU only.
+    Desktop,
+    /// A background service of the GPU's own driver.
+    Service,
+    /// WirePlumber watching the GPU's audio device. No sound is playing.
+    Sound,
+    #[default]
+    Program,
+}
+
+impl Holder {
+    /// DynamicGPU can ask for the GPU and give it back afterwards.
+    pub fn lets_go(self) -> bool {
+        matches!(self, Self::Service | Self::Sound)
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Desktop => "the desktop; it must run on the host GPU only",
+            Self::Service => "a driver service; paused while the GPU is away",
+            Self::Sound => "watches the GPU's audio; asked to let go during a switch",
+            Self::Program => "close it before switching",
+        }
+    }
+}
+
+/// Services that come with a GPU driver and keep the GPU open. They have no work
+/// to do without it, and start again without losing anything.
+fn driver_services(vendor: Vendor) -> &'static [&'static str] {
+    match vendor {
+        Vendor::Nvidia => &["nvidia-powerd.service", "nvidia-persistenced.service"],
+        _ => &[],
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuUser {
     pub pid: u32,
     pub name: String,
     pub nodes: Vec<String>,
+    #[serde(default)]
+    pub holder: Holder,
+    /// The system service this process belongs to.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -55,12 +100,16 @@ pub(super) fn fill(root: &SystemRoot, gpus: &mut [Gpu]) {
             if !hits.is_empty() {
                 let name =
                     sysfs::read_optional(proc_dir.join("comm")).unwrap_or_else(|| "unknown".into());
+                let unit = system_unit(&proc_dir);
+                let holder = holder(gpus[index].vendor, *pid, &name, unit.as_deref(), &hits);
                 users[index].insert(
                     *pid,
                     GpuUser {
                         pid: *pid,
                         name,
                         nodes: hits,
+                        holder,
+                        unit,
                     },
                 );
             }
@@ -76,6 +125,33 @@ pub(super) fn fill(root: &SystemRoot, gpus: &mut [Gpu]) {
             complete,
         };
     }
+}
+
+/// `0::/system.slice/nvidia-powerd.service` names a system service. A program
+/// cannot place itself there without root, unlike choosing its own name.
+fn system_unit(proc_dir: &Path) -> Option<String> {
+    let text = sysfs::read_optional(proc_dir.join("cgroup"))?;
+    let unit = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::/system.slice/"))?;
+    (unit.ends_with(".service") && !unit.contains('/')).then(|| unit.to_string())
+}
+
+fn holder(vendor: Vendor, pid: u32, name: &str, unit: Option<&str>, nodes: &[String]) -> Holder {
+    if unit.is_some_and(|u| driver_services(vendor).contains(&u)) {
+        return Holder::Service;
+    }
+    let only_controls = nodes.iter().all(|n| n.starts_with("controlC"));
+    if name == "wireplumber" && only_controls {
+        return Holder::Sound;
+    }
+    if pid == 1
+        || unit == Some("systemd-logind.service")
+        || matches!(name, "kwin_wayland" | "Xwayland")
+    {
+        return Holder::Desktop;
+    }
+    Holder::Program
 }
 
 /// Every device node that belongs to a GPU or to the rest of its card.

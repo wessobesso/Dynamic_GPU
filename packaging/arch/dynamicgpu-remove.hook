@@ -1,0 +1,12 @@
+# Without DynamicGPU, a GPU that is with the VM side can only come back through
+# a restart. So pacman asks first, and stops before anything is removed.
+[Trigger]
+Operation = Remove
+Type = Package
+Target = dynamicgpu
+
+[Action]
+Description = Checking that the GPU is with Linux...
+When = PreTransaction
+Exec = /usr/bin/dynamicgpu setup may-remove
+AbortOnFail

@@ -1,41 +1,57 @@
 # Builds DynamicGPU from this checkout:  cd packaging/arch && makepkg -si
-#
-# This is a normal build: it can check a computer but cannot move a GPU.
+# Afterwards, open DynamicGPU in the application menu, or run: dynamicgpu
 
 pkgname=dynamicgpu
 pkgver=0.1.0
-pkgrel=1
+pkgrel=4
 pkgdesc='Move a discrete GPU between Linux and a virtual machine without a restart'
 arch=('x86_64')
+url='https://github.com/wessobesso/Dynamic_GPU'
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'kmod' 'sudo' 'systemd'
-         'kwin' 'qt6-tools' 'wayland-utils' 'wireplumber')
+# The list follows crates/dynamicgpu-core/src/requirements.rs; a test compares them.
+depends=('coreutils' 'glibc' 'kmod' 'libgcc' 'sudo' 'systemd'
+         'kwin' 'pipewire' 'plasma-workspace' 'qt6-tools' 'wayland-utils' 'wireplumber')
 makedepends=('cargo')
 optdepends=('nvidia-utils: NVIDIA primary GPU'
             'libvirt: virtual machines'
             'qemu-desktop: virtual machines'
             'edk2-ovmf: UEFI firmware for virtual machines'
-            'hwdata: GPU model names')
+            'hwdata: GPU model names'
+            'konsole: starting from the application menu')
 install=dynamicgpu.install
 options=('!debug')
 
 _root="$startdir/../.."
 
+_cargo() {
+  local command=$1
+  shift
+  # Without this, panic messages would contain the builder's own folders.
+  local home=${CARGO_HOME:-$HOME/.cargo}
+  RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$home=cargo --remap-path-prefix=$(realpath "$_root")=dynamicgpu" \
+    cargo "$command" --locked --target-dir "$srcdir/target" "$@"
+}
+
 build() {
   cd "$_root"
-  cargo build --release --locked --package dynamicgpu-cli --target-dir "$srcdir/target"
+  _cargo build --release --package dynamicgpu-cli
 }
 
 check() {
   cd "$_root"
-  cargo test --workspace --locked --target-dir "$srcdir/target"
+  _cargo test --workspace
 }
 
 package() {
   install -Dm755 "$srcdir/target/release/dynamicgpu" "$pkgdir/usr/bin/dynamicgpu"
-  # README.md and docs/ keep the repository's layout, so their links work.
   cd "$_root"
-  install -Dm644 README.md "$pkgdir/usr/share/doc/dynamicgpu/README.md"
+  install -Dm644 -t "$pkgdir/usr/share/applications" packaging/dynamicgpu.desktop
+  install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" packaging/arch/dynamicgpu-remove.hook
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  find docs -type f -exec install -Dm644 {} "$pkgdir/usr/share/doc/dynamicgpu/{}" \;
+  # README.md, CHANGELOG.md and docs/ keep the repository's layout, so their links work.
+  # Only the user documentation: the history and research files describe one laptop.
+  install -Dm644 -t "$pkgdir/usr/share/doc/dynamicgpu" README.md CHANGELOG.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/dynamicgpu/docs" \
+    docs/{INSTALL,USAGE,OFFLOAD,INTEGRATION,ARCHITECTURE,COMPATIBILITY,VERIFICATION}.md \
+    docs/{NVIDIA,AMD,INTEL}_SWITCHING.md
 }

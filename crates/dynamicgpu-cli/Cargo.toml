@@ -11,7 +11,7 @@ name = "dynamicgpu"
 path = "src/main.rs"
 
 [features]
-physical-switching = ["dynamicgpu-core/physical-switching"]
+reset-diagnostics = ["dynamicgpu-core/reset-diagnostics"]
 
 [dependencies]
 anyhow.workspace = true

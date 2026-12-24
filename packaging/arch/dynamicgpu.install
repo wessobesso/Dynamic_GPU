@@ -1,11 +1,25 @@
 post_install() {
-  echo "Nothing on this computer has been configured yet. Start with: dynamicgpu setup"
+  echo
+  echo "DynamicGPU is installed. Nothing on this computer has been configured yet."
+  echo "To set it up, open DynamicGPU in the application menu, or run: dynamicgpu"
+  echo
 }
 
+# An upgrade keeps the roles, the settings and the logs. If the new version needs
+# other settings, DynamicGPU offers them the next time it is opened.
+
+# Not called for an upgrade.
 pre_remove() {
-  if [ -e /var/lib/dynamicgpu/setup.json ]; then
-    echo "The files written by 'dynamicgpu setup install' stay behind. They keep the"
-    echo "desktop on the host GPU, and no longer check VMs before they start."
-    echo "To remove them, reinstall the package and run: sudo dynamicgpu setup remove"
+  [ -e /var/lib/dynamicgpu/setup.json ] || return 0
+  # Deletes only the files DynamicGPU wrote and nobody has edited since.
+  if ! /usr/bin/dynamicgpu setup remove; then
+    echo "DynamicGPU's settings could not be removed and stay behind. To remove them,"
+    echo "install the package again and run: sudo dynamicgpu setup remove"
+  fi
+}
+
+post_remove() {
+  if [ -d /var/lib/dynamicgpu ]; then
+    echo "The confirmed GPU roles and the logs were kept in /var/lib/dynamicgpu."
   fi
 }

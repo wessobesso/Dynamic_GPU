@@ -127,10 +127,10 @@ pub fn execute_flr_test(req: ExecuteRequest) -> Result<ExecuteResult> {
         success: false,
     };
 
-    // Like switching, a real reset needs a build made for hardware tests.
-    if !cfg!(feature = "physical-switching") {
+    // Packages never contain this; see the feature in Cargo.toml.
+    if !cfg!(feature = "reset-diagnostics") {
         result.refused_reason =
-            Some("This build cannot change devices, so no reset was performed.".into());
+            Some("This build has no reset diagnostics, so no reset was performed.".into());
         return Ok(result);
     }
 

@@ -2,26 +2,27 @@
 
 For Arch Linux and Arch-based distributions with KDE Plasma on Wayland.
 
-Normal builds can check a computer but cannot move a GPU. [Hardware tests](#hardware-tests) need a separate build.
+There is one package, and it contains everything. Only NVIDIA cards can be moved for now; see [what works](../README.md#what-works).
 
 ## Requirements
 
 | Requirement | Details |
 | --- | --- |
-| Two GPUs | One for the Linux desktop, one discrete GPU to move |
+| Two GPUs | One for the Linux desktop, one discrete NVIDIA GPU to move |
 | Screen | Connected to the host GPU |
 | Firmware | VT-d (Intel) or AMD-Vi/IOMMU (AMD) switched on |
 | Desktop | KDE Plasma on Wayland, with PipeWire and WirePlumber |
 | System | systemd as the init system, which every Arch-based system has |
 
-The first launch of `sudo ./dynamicgpu` checks all of this and helps with what is missing; see [the menu](USAGE.md#menu).
+The first launch checks all of this and helps with what is missing; see [the menu](USAGE.md#menu).
 
 | Package | Needed for | Installed by the first launch? |
 | --- | --- | --- |
-| `kmod`, `sudo`, `qt6-tools`, `wayland-utils`, `wireplumber` | Loading VFIO, and checking the desktop and its sound during a switch | Yes, after you type "yes" |
+| `coreutils`, `kmod`, `sudo`, `qt6-tools`, `wayland-utils`, `wireplumber`, `pipewire` | Loading VFIO, checking the desktop and its sound during a switch, and asking the sound server to let go of the GPU's audio (`timeout` from `coreutils` ends that request in every case) | Yes, after you type "yes" |
 | `systemd` | Blocking sleep, kernel messages, the desktop session | No, part of the system |
-| `kwin` | The desktop that stays on the host GPU | No, part of KDE Plasma |
-| `nvidia-utils` | An NVIDIA primary GPU | No, part of the NVIDIA driver |
+| `kwin`, `plasma-workspace` | The desktop that stays on the host GPU | No, part of KDE Plasma |
+| `nvidia-utils` | An NVIDIA primary GPU | No, part of the NVIDIA driver. On Arch Linux: `nvidia-open`, or `nvidia-open-dkms` for other kernels |
+| `vulkan-intel` or `vulkan-radeon` | Keeps Vulkan programs on an Intel or AMD host GPU. Optional | No, named by the check |
 | `libvirt`, `qemu-desktop`, `edk2-ovmf` | Virtual machines. Optional | No, shown with a command |
 | `hwdata` | GPU model names. Optional | No, shown with a command |
 | `procps-ng`, `psmisc`, `util-linux` | Only the hidden `reset` diagnostics for the reference laptop: `pgrep` (required there), `fuser` and `dmesg` (optional). Part of every Arch system | No, and not checked at launch |
@@ -29,7 +30,9 @@ The first launch of `sudo ./dynamicgpu` checks all of this and helps with what i
 
 The list comes from one place, `crates/dynamicgpu-core/src/requirements.rs`. The first launch, `dynamicgpu setup`, the `reset` diagnostics and the PKGBUILD follow it, and tests check that this table and the PKGBUILD do too.
 
-The program itself needs only `glibc` and `gcc-libs`, which every Arch system has. The kernel must provide the VFIO modules and `/sys/bus/pci`, as Arch kernels do. Changing a GPU needs root.
+The package declares all required packages, so pacman installs them with it. The check at each launch covers running from the project folder and packages removed later.
+
+The program itself needs only `glibc` and `libgcc`, which every Arch system has. The kernel must provide the VFIO modules and `/sys/bus/pci`, as Arch kernels do. Changing a GPU needs root.
 
 ## Install
 
@@ -40,9 +43,9 @@ makepkg -si
 
 `makepkg` builds from source, so it needs `cargo` (from `rust`, or from `rustup`) and `gcc` (from `base-devel`) once. The package file it makes, `dynamicgpu-*.pkg.tar.zst`, installs on another computer with `sudo pacman -U` and needs no build tools there.
 
-Then start it with `sudo dynamicgpu menu`.
+Then open **DynamicGPU** in the application menu, or run `dynamicgpu`. The menu entry opens a terminal window; Plasma needs `konsole` for that.
 
-To try it without installing, run `sudo ./dynamicgpu` in the project folder. DynamicGPU is never compiled as root, so the first time, run `./dynamicgpu` once without `sudo`: it builds the program from source, then start it again with `sudo`.
+To try it without installing, run `./dynamicgpu` in the project folder, without `sudo`. It builds the program from source first. libvirt can use its check only with the installed package.
 
 ### When pacman fails
 
@@ -58,16 +61,39 @@ DynamicGPU installs packages with `pacman -S --needed` only, after you type "yes
 
 Updating only the lists (`pacman -Sy`) and then installing can leave a partly upgraded system, so DynamicGPU always suggests the full `-Syu`.
 
-## Configure
+## First launch
 
-1. **See what was found:** `dynamicgpu discover`
-2. **Confirm which GPU moves:** start `sudo ./dynamicgpu` (or `sudo dynamicgpu menu` with the package). The first launch asks for it
-3. **See what is missing:** `dynamicgpu setup`
-4. **Read the files DynamicGPU would add:** `dynamicgpu setup show`
-5. **Add them:** `sudo dynamicgpu setup install`, then restart the computer
-6. **Run every check:** `sudo dynamicgpu switch-to-vm --check`
+Start `dynamicgpu` from the account that uses the desktop. It asks for your password through `sudo`; answer `n` to look around without changing anything. Then:
 
-Only steps 2 and 5 write anything. Both ask first.
+1. **Requirements.** Missing packages, with an offer to install them.
+2. **GPUs.** Which GPU stays with Linux and which one moves.
+3. **Compatibility.** Supported, supported but not verified on this exact computer, or not supported yet, with every reason. For an AMD or Intel card, no settings are changed after this.
+4. **Settings.** The [files below](#the-files). If libvirt was already running, it has to be restarted once to notice its new check; DynamicGPU offers that too, but not while a VM runs.
+
+At the end it says what is left:
+
+| It says | Why | When |
+| --- | --- | --- |
+| Setup is complete | | Nothing to do |
+| Log out and back in once | KDE chooses its GPU at login, and this session started before the settings | Whenever you like. Until then everything works as before, but moving the GPU is refused |
+| Restart the computer once | The host GPU could not get its fixed name while running, or a kernel update is waiting for a restart | The same |
+| Still to do: ... | Something only you can change, such as a [firmware setting](#left-to-you) | Before the first switch |
+
+Afterwards, open DynamicGPU again. It does not repeat the setup: it checks that the change worked and opens the menu. It asks again only if something is missing, for example after a GPU moved to another slot.
+
+Any answer but `yes` changes nothing, and choice 3 in the menu offers the settings again.
+
+**Ready means active, not installed.** The check looks at the result: whether the fixed name points at the host GPU, whether the running session uses it, whether WirePlumber runs, and whether libvirt started after its check was added.
+
+| Verdict | Meaning |
+| --- | --- |
+| READY | Set up, and this exact hardware and software is recorded as verified |
+| READY, HARDWARE NOT VERIFIED | Set up. Every switch still starts with its own checks. This exact combination has not passed the [full test](COMPATIBILITY.md#8-testing) |
+| NOT SUPPORTED YET | An AMD or Intel card, which DynamicGPU has never moved on real hardware |
+| BLOCKED | A switch would be refused; each reason is listed |
+| INCOMPLETE | Started without root, so the checks of a real switch could not run |
+
+The same steps as single commands, for scripts and troubleshooting: `dynamicgpu setup` (check), `setup show` (print the files), `sudo dynamicgpu setup install`, `sudo dynamicgpu roles confirm` and `sudo dynamicgpu switch-to-vm --check`.
 
 ### The files
 
@@ -77,9 +103,9 @@ Only steps 2 and 5 write anything. Both ask first.
 | `~/.config/plasma-workspace/env/50-dynamicgpu-host-gpu.sh` | Starts the desktop on that GPU only |
 | `/etc/libvirt/hooks/qemu.d/50-dynamicgpu` | Refuses to start a VM whose GPU has not been moved. Added only if libvirt is installed |
 
-If the names are missing, the second file does nothing, so the desktop still starts. If a GPU moves to another slot, confirm the roles again, then remove and install the files again.
+If the names are missing, the second file does nothing, so the desktop still starts. If a GPU moves to another slot, confirm the roles again; the menu then offers to update the files.
 
-The installer never replaces a file it did not write. If something else already chooses the desktop's GPU, it adds only the libvirt file. That is the case on the reference laptop, which was set up from `host/r0/`.
+The installer never replaces a file it did not write, or one of its own that you have edited. If something else already chooses the desktop's GPU, it adds only the libvirt file. That is the case on the reference laptop, which was set up from `host/r0/`.
 
 ### Programs on the primary GPU
 
@@ -91,7 +117,19 @@ dynamicgpu run -- program [arguments]
 
 A switch to the VM is refused while such programs, or anything they started, are running. AMD and Intel primary GPUs are not supported by `run` yet. See [OFFLOAD.md](OFFLOAD.md).
 
-## Things DynamicGPU explains but never changes
+## Left to you
+
+DynamicGPU explains these but never changes them:
+
+| What | Why it is not automatic |
+| --- | --- |
+| Switching on the IOMMU in the firmware | No program can do that safely |
+| GPU drivers | The right one depends on the GPU, kernel and distribution, and a wrong one can stop the desktop from starting |
+| Kernel options | They depend on the boot loader, and a mistake can stop the computer from starting |
+| One logout after the first setup | KDE chooses its GPU at login, and only you know when your work is saved |
+| Replacing PulseAudio, starting a disabled WirePlumber | It changes your sound setup |
+| Creating or editing a VM | Its disks and settings are yours. See [below](#virtual-machine-configuration) |
+| `sudo pacman -Syu` when package lists are outdated | A full upgrade is your decision |
 
 **Kernel options.** Usually none are needed. If `dynamicgpu setup` says the IOMMU is off although the firmware has it on, an Intel computer may need `intel_iommu=on`:
 
@@ -103,7 +141,11 @@ Remove `pcie_acs_override`, `vfio-pci.ids` and `options vfio-pci ids=...` if pre
 
 **Initramfs.** No change is needed. The GPU starts on its Linux driver, and VFIO is loaded only when switching.
 
-**Services.** DynamicGPU has no background service. `nvidia-persistenced` may keep an NVIDIA GPU open and block switching.
+This includes boot-time isolation: DynamicGPU needs none, and giving the GPU to VFIO at boot would take it away from Linux.
+
+**Services.** DynamicGPU has no background service. `nvidia-powerd` and `nvidia-persistenced` keep an NVIDIA GPU open; DynamicGPU stops the ones that run just before a switch and starts them again when the GPU is back. It never enables or disables them.
+
+**Sound.** WirePlumber keeps the control device of the GPU's audio part open. DynamicGPU asks it to let go through the desktop's device reservation (`pw-reserve`). No setting is needed, and other sound devices are not affected.
 
 **Sleep.** Nothing to configure. While the GPU is away from Linux, DynamicGPU adds one temporary file that [blocks sleep](USAGE.md#sleep-protection).
 
@@ -148,30 +190,30 @@ Once the GPU is on VFIO, libvirt leaves it there with either setting, also after
 
 To change an existing VM, shut it down and run `sudo virsh edit <name>`. DynamicGPU never changes a VM.
 
+## Upgrade
+
+Installing a newer package keeps the GPU roles, the settings and the logs. If a new version needs different settings, the menu offers to replace DynamicGPU's own files. Files you have edited are left alone and named.
+
 ## Uninstall
 
 ```bash
-sudo dynamicgpu setup remove     # first: the files above
 sudo pacman -R dynamicgpu
-sudo rm -r /var/lib/dynamicgpu   # saved roles and logs
 ```
 
-After this, nothing checks a VM before it starts. Remove the GPU from your VMs or keep to the order above.
+This also deletes the files DynamicGPU added, except those you have edited, which it names. The desktop uses all GPUs again after the next restart. It is the same as `sudo dynamicgpu setup remove`, which works without uninstalling.
 
-`setup remove` keeps any file that was edited after installation and tells you where it is. Restart the computer afterwards.
+- Return the GPU to Linux first. While a VM side has it, pacman stops before removing anything.
+- The GPU roles and logs stay in `/var/lib/dynamicgpu`. To delete them too: `sudo rm -r /var/lib/dynamicgpu`
+- After this, nothing checks a VM before it starts. Remove the GPU from your VMs or keep to the order above.
 
-## Hardware tests
+## Testing cards that are not supported yet
 
-> Real switching has never been tested with this program. Save all work first, and have a second way to reach the computer, such as SSH.
+The code for AMD and Intel cards exists, but has only run in simulation. It may freeze the computer. If you want to help testing it, save all work, have a second way to reach the computer, such as SSH, and read the plan for [AMD](AMD_SWITCHING.md) or [Intel](INTEL_SWITCHING.md) first.
 
 ```bash
-cargo build --release --features physical-switching
-sudo target/release/dynamicgpu switch-to-vm --trial
-sudo target/release/dynamicgpu switch-to-host --trial
+sudo dynamicgpu setup install           # the settings are not offered by themselves
+sudo dynamicgpu switch-to-vm --check    # changes nothing
+sudo dynamicgpu switch-to-vm --trial
 ```
 
-The menu works with the test build too: `sudo ./dynamicgpu`. The launcher never rebuilds or replaces a test build, with or without `sudo`; it says so if the build is older than the code.
-
-Install the package as well: libvirt needs it for its check. The package is a normal build and works together with the test build.
-
-Each command asks for a typed "yes". `--trial` allows hardware that has not been verified; it does not skip any check. The order of tests is in [COMPATIBILITY.md](COMPATIBILITY.md#8-testing) and the vendor documents: [NVIDIA](NVIDIA_SWITCHING.md), [AMD](AMD_SWITCHING.md), [Intel](INTEL_SWITCHING.md).
+In the menu, choice 2 asks you to type `trial` instead of `yes`. A trial allows only this; it skips no check. NVIDIA cards never need it.

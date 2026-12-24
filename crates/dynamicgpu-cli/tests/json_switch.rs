@@ -86,24 +86,17 @@ fn the_terminal_interface_is_unchanged() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("--authorize"));
 }
 
-/// A normal build refuses every switch, also an authorized one, before it looks.
-#[cfg(not(feature = "physical-switching"))]
+/// An authorized switch outside the default state folder is refused before
+/// DynamicGPU looks at anything, for root as well. (`dynamicgpu` above always
+/// adds that folder, so these tests can never start a real switch.)
 #[test]
-fn a_normal_build_refuses_in_json() {
-    let output = dynamicgpu(&[
-        "switch-to-vm",
-        "--json",
-        "--authorize",
-        "switch-to-vm:0000:01:00.0",
-    ]);
-    assert_eq!(output.status.code(), Some(1));
-    let value = json(&output);
-    assert_eq!(value["result"], "refused");
-    assert_eq!(value["error"]["code"], "not_available");
-    assert_eq!(value["started"], false);
-
-    // The terminal command refuses as before, before it asks anything.
-    let output = dynamicgpu(&["switch-to-vm"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("This build cannot change devices"));
+fn an_authorized_switch_is_refused_in_another_state_folder() {
+    for command in ["switch-to-vm", "switch-to-host"] {
+        let authorization = format!("{command}:0000:01:00.0");
+        let output = dynamicgpu(&[command, "--json", "--authorize", &authorization]);
+        assert_eq!(output.status.code(), Some(2));
+        let value = json(&output);
+        assert_eq!(value["result"], "usage");
+        assert_eq!(value["started"], false);
+    }
 }

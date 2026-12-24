@@ -65,8 +65,14 @@ pub enum ReportFormat {
 
 pub fn run(cmd: ResetCommands) -> Result<()> {
     // These diagnostics were written for one laptop and use its addresses.
-    let vendor = fs::read_to_string(format!("/sys/bus/pci/devices/{DEFAULT_GPU_PCI}/vendor"));
-    if vendor.ok().as_deref().map(str::trim) != Some("0x10de") {
+    // Another computer may have an NVIDIA GPU at the same address.
+    let is =
+        |path: &str, want: &str| fs::read_to_string(path).is_ok_and(|text| text.trim() == want);
+    let gpu = format!("/sys/bus/pci/devices/{DEFAULT_GPU_PCI}");
+    if !is("/sys/class/dmi/id/product_name", "83NX")
+        || !is(&format!("{gpu}/vendor"), "0x10de")
+        || !is(&format!("{gpu}/device"), "0x2d59")
+    {
         anyhow::bail!("These diagnostics only work on the reference laptop. Use: dynamicgpu check");
     }
     match cmd {
@@ -253,7 +259,7 @@ fn cmd_test(
     }
 
     // Never at the same time as a switch, and only while Linux has the GPU.
-    #[cfg(feature = "physical-switching")]
+    #[cfg(feature = "reset-diagnostics")]
     let _lock = {
         use dynamicgpu_core::shared::record::{Position, StateStore};
         let store = StateStore::new(dynamicgpu_core::roles::DEFAULT_STATE_DIR);

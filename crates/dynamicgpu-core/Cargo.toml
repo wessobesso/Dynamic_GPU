@@ -6,12 +6,13 @@ license.workspace = true
 description = "Hardware discovery and reset diagnostics for DynamicGPU"
 
 [features]
-# Lets DynamicGPU change real devices. Off until hardware tests are approved.
-physical-switching = ["dep:libc"]
+# Only for the hidden reset diagnostics of the reference laptop: lets them
+# really reset the GPU. Switching does not need it. Never set in a package.
+reset-diagnostics = []
 
 [dependencies]
 chrono.workspace = true
-libc = { version = "0.2", optional = true }
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

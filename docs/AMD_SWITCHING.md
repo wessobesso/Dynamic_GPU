@@ -1,7 +1,7 @@
 # AMD switching
 
-**Updated:** 2026-12-20  
-**Status:** implemented and simulated. **Not physically verified.** No AMD GPU has ever run this code.
+**Updated:** 2026-12-24
+**Status: not supported yet.** The code is work in progress: it has only run in simulation. DynamicGPU runs it only in an explicit [trial](INSTALL.md#testing-cards-that-are-not-supported-yet). No AMD GPU has ever run this code.
 
 This covers roadmap steps 3 and 4: AMD computers, AMD host GPUs and AMD primary GPUs. Without AMD hardware to learn from, the sequence is based on the Linux kernel source and public reports.
 
@@ -95,7 +95,7 @@ Nothing here is physically verified. "Accepted" means a trial is possible if eve
 | Linked GPUs (XGMI) or virtual functions in use | Refused |
 | Desktops other than KDE Plasma on Wayland | Refused |
 
-Some older cards have no on-card bridge, so DynamicGPU cannot tell whether they are integrated. On first launch, `sudo ./dynamicgpu` then asks which GPU moves to the VM.
+Some older cards have no on-card bridge, so DynamicGPU cannot tell whether they are integrated. On first launch, `dynamicgpu` then asks which GPU moves to the VM.
 
 ## Simulation results
 
@@ -120,10 +120,10 @@ Each stage that changes something needs the owner's approval. Save all work and 
 
 **Prepare**
 
-1. Copy the project to the AMD computer and run `cargo build --release`. These changes are not on GitHub.
+1. Copy the project to the AMD computer, then build and install the package there; see [INSTALL.md](INSTALL.md#install). Do not use a package built with `-C target-cpu=native` on another computer.
 2. Run `dynamicgpu discover` and `dynamicgpu check`. Both only read.
 3. Run `dynamicgpu capture -o amd.json`. This snapshot can replace guesses in the simulation.
-4. Follow [INSTALL.md](INSTALL.md#configure) to confirm the roles, set up the desktop and run every check.
+4. Follow [INSTALL.md](INSTALL.md#first-launch) to confirm the roles, set up the desktop and run every check.
 
 **Then verify, in this order**
 

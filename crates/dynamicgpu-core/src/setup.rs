@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::discovery::{sysfs, SystemRoot};
 use crate::error::{Error, Result};
-use crate::hardware::{Inventory, Vendor};
+use crate::hardware::{Holder, Inventory, Vendor};
+use crate::host::plasma::{find_process, setting_of};
 use crate::requirements::{present, requirements, Need, VMS};
 use crate::roles::Roles;
 use crate::selection::iommu_advice;
@@ -28,6 +29,9 @@ const SESSION_NAME: &str = "50-dynamicgpu-host-gpu.sh";
 const GUARD: &str = include_str!("../../../host/libvirt/50-dynamicgpu");
 const GUARD_PATH: &str = "/etc/libvirt/hooks/qemu.d/50-dynamicgpu";
 const MANIFEST: &str = "setup.json";
+/// The name the udev rule gives to the host GPU's display device.
+pub const HOST_CARD: &str = "/dev/dri/host-card";
+const FIX: &str = "Choose 3 in the menu, or run: sudo dynamicgpu setup install";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +47,67 @@ pub enum Level {
 pub struct Item {
     pub level: Level,
     pub text: String,
+    /// The problem goes away by itself after this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<Renewal>,
+}
+
+/// What makes finished settings take effect. The greater one includes the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Renewal {
+    LogOut,
+    Restart,
+}
+
+impl Renewal {
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::LogOut => "log out and back in once",
+            Self::Restart => "restart the computer once",
+        }
+    }
+
+    /// Why, when, and what comes after it.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::LogOut => {
+                "ONE STEP LEFT: log out and back in once.\n  \
+                 Why:   KDE chooses its GPU at login. This session started before the new settings.\n  \
+                 When:  whenever it suits you. Save your work first. Until then everything keeps\n         \
+                 working as before; only moving the GPU is refused.\n  \
+                 Then:  open DynamicGPU again. It remembers this setup and checks the result."
+            }
+            Self::Restart => {
+                "ONE STEP LEFT: restart the computer once.\n  \
+                 Why:   Linux applies these changes only while it starts.\n  \
+                 When:  whenever it suits you. Save your work first. Until then everything keeps\n         \
+                 working as before; only moving the GPU is refused.\n  \
+                 Then:  log in as usual and open DynamicGPU again. It remembers this setup and\n         \
+                 checks the result."
+            }
+        }
+    }
+}
+
+struct List(Vec<Item>);
+
+impl List {
+    fn add(&mut self, level: Level, text: String) {
+        self.0.push(Item {
+            level,
+            text,
+            renewal: None,
+        });
+    }
+
+    fn renew(&mut self, renewal: Renewal, text: String) {
+        self.0.push(Item {
+            level: Level::Problem,
+            text,
+            renewal: Some(renewal),
+        });
+    }
 }
 
 /// The person whose desktop is being set up.
@@ -57,17 +122,46 @@ pub struct Account {
 impl Account {
     pub fn find(root: &SystemRoot, name: &str) -> Option<Self> {
         let text = fs::read_to_string(root.path("/etc/passwd")).ok()?;
-        text.lines().find_map(|line| {
-            let f: Vec<&str> = line.split(':').collect();
-            (f.len() >= 7 && f[0] == name).then(|| {
-                Some(Self {
-                    name: name.into(),
-                    uid: f[2].parse().ok()?,
-                    gid: f[3].parse().ok()?,
-                    home: f[5].into(),
-                })
-            })?
-        })
+        text.lines()
+            .filter_map(Self::parse)
+            .find(|a| a.name == name)
+    }
+
+    /// One line of /etc/passwd, or of `getent passwd`, which also knows accounts
+    /// that are kept elsewhere.
+    pub fn parse(line: &str) -> Option<Self> {
+        let f: Vec<&str> = line.trim().split(':').collect();
+        (f.len() >= 7).then(|| {
+            Some(Self {
+                name: f[0].into(),
+                uid: f[2].parse().ok()?,
+                gid: f[3].parse().ok()?,
+                home: f[5].into(),
+            })
+        })?
+    }
+
+    /// The user ID behind the running Plasma desktop, if there is exactly one.
+    /// For a root shell that does not say who started it.
+    pub fn desktop_uid(root: &SystemRoot) -> Option<u32> {
+        let mut uids: Vec<u32> = sysfs::list_dir_names(root.path("/proc"))
+            .ok()?
+            .iter()
+            .filter(|n| n.parse::<u32>().is_ok())
+            .filter_map(|pid| {
+                let dir = root.path(&format!("/proc/{pid}"));
+                (sysfs::read_optional(dir.join("comm"))? == "plasmashell").then_some(())?;
+                let status = sysfs::read_optional(dir.join("status"))?;
+                let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+                line.split_whitespace().next()?.parse().ok()
+            })
+            .collect();
+        uids.sort_unstable();
+        uids.dedup();
+        match uids[..] {
+            [uid] if uid != 0 => Some(uid),
+            _ => None,
+        }
     }
 }
 
@@ -100,43 +194,42 @@ pub fn check(
     account: Option<&Account>,
     state_dir: &Path,
 ) -> Vec<Item> {
-    let mut items = Vec::new();
-    let mut add = |level, text: String| items.push(Item { level, text });
+    let mut items = List(Vec::new());
     use Level::{Note, Ok, Problem};
 
     match is_arch(root) {
-        true => add(Ok, "This is an Arch-based system.".into()),
-        false => add(Problem, "Only Arch-based systems are supported.".into()),
+        true => items.add(Ok, "This is an Arch-based system.".into()),
+        false => items.add(Problem, "Only Arch-based systems are supported.".into()),
     }
 
     // Isolation and boot options.
     match inventory.iommu.active {
-        true => add(Ok, "The IOMMU is isolating devices.".into()),
-        false => add(Problem, iommu_advice(inventory.cpu.vendor)),
+        true => items.add(Ok, "The IOMMU is isolating devices.".into()),
+        false => items.add(Problem, iommu_advice(inventory.cpu.vendor)),
     }
     let options = sysfs::read_optional(root.path("/proc/cmdline")).unwrap_or_default();
     if options.contains("pcie_acs_override") {
-        add(Problem, "The kernel option pcie_acs_override hides which devices are really isolated. Remove it.".into());
+        items.add(Problem, "The kernel option pcie_acs_override hides which devices are really isolated. Remove it.".into());
     }
     if options.contains("dynamicgpu.mode=vm") {
-        add(
+        items.add(
             Problem,
             "The computer was started in VM mode (dynamicgpu.mode=vm). Use the normal boot entry."
                 .into(),
         );
     }
     if options.contains("vfio-pci.ids=") || options.contains("vfio_pci.ids=") {
-        add(Problem, "The kernel option vfio-pci.ids gives GPUs to VFIO at boot. DynamicGPU has to start with the GPU on Linux. Remove it.".into());
+        items.add(Problem, "The kernel option vfio-pci.ids gives GPUs to VFIO at boot. DynamicGPU has to start with the GPU on Linux. Remove it.".into());
     }
     for (path, line) in modprobe_lines(root) {
         let words: Vec<&str> = line.split_whitespace().collect();
         if matches!(words[..], ["options", "vfio-pci" | "vfio_pci", ..]) && line.contains("ids=") {
-            add(Problem, format!("{path} gives devices to VFIO by model: \"{line}\". Remove that line and rebuild the initramfs."));
+            items.add(Problem, format!("{path} gives devices to VFIO by model: \"{line}\". Remove that line and rebuild the initramfs."));
         }
         let drivers = roles.map_or(&[][..], |r| r.primary.vendor.native_drivers());
         if let ["blacklist", module] = words[..] {
             if drivers.contains(&module) {
-                add(
+                items.add(
                     Problem,
                     format!(
                         "{path} stops Linux from using the {module} driver. Remove \"{line}\"."
@@ -148,9 +241,9 @@ pub fn check(
 
     // Modules and programs.
     match vfio_available(root, inventory) {
-        Some(true) => add(Ok, "The VFIO modules match the running kernel.".into()),
-        Some(false) => add(Problem, "The VFIO modules for the running kernel are missing. If the kernel was just updated, restart the computer.".into()),
-        None => add(Note, "The running kernel's modules could not be checked.".into()),
+        Some(true) => items.add(Ok, "The VFIO modules match the running kernel.".into()),
+        Some(false) => items.renew(Renewal::Restart, "The VFIO modules for the running kernel are missing. If the kernel was just updated, restart the computer.".into()),
+        None => items.add(Note, "The running kernel's modules could not be checked.".into()),
     }
     // The same list as the first-launch screen.
     let needed = requirements(roles.map(|r| r.primary.vendor));
@@ -159,13 +252,17 @@ pub fn check(
         .filter(|r| matches!(r.need, Need::Install | Need::Manual(_)) && !present(root, r))
         .collect();
     for r in &missing {
-        add(
+        let what = format!("{} is missing.", r.name);
+        items.add(
             Problem,
-            format!("{} is missing. Install the package {}.", r.name, r.package),
+            match r.need {
+                Need::Manual(why) => format!("{what} Its package is {}. {why}", r.package),
+                _ => format!("{what} Install the package {}.", r.package),
+            },
         );
     }
     if missing.is_empty() {
-        add(Ok, "Every program DynamicGPU uses is installed.".into());
+        items.add(Ok, "Every program DynamicGPU uses is installed.".into());
     }
     let mut for_vms: Vec<&str> = (needed.iter())
         .filter(|r| r.need == VMS && !present(root, r))
@@ -173,7 +270,7 @@ pub fn check(
         .collect();
     for_vms.dedup();
     if !for_vms.is_empty() {
-        add(
+        items.add(
             Note,
             format!(
                 "Not installed, needed only for a VM: {}.",
@@ -188,27 +285,34 @@ pub fn check(
         if roles.primary.vendor == Vendor::Nvidia
             && root.path(persistence).symlink_metadata().is_ok()
         {
-            add(
+            items.add(
                 Note,
-                "nvidia-persistenced is enabled and may keep the GPU open, which blocks switching."
+                "nvidia-persistenced is enabled and keeps the GPU open. DynamicGPU pauses it while the GPU is away."
                     .into(),
             );
         }
     }
     if root.path("/etc/libvirt/hooks/qemu").exists() {
-        add(Note, "There is a libvirt hook (/etc/libvirt/hooks/qemu). It must not bind or unbind GPUs itself.".into());
+        items.add(Note, "There is a libvirt hook (/etc/libvirt/hooks/qemu). It must not bind or unbind GPUs itself.".into());
     }
     if let Some(guard) = guard_file(root) {
         let path = root.path(&guard.path);
-        let text = fs::read_to_string(&path).ok();
+        let read = fs::read_to_string(&path);
+        let hidden = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
+        let text = read.ok();
         let runs = path.metadata().is_ok_and(|m| m.mode() & 0o111 != 0);
         match text {
-            None => add(Problem, "Nothing stops libvirt from starting a VM before the GPU has moved, which can freeze the computer. Run: sudo dynamicgpu setup install".into()),
-            Some(t) if t != guard.text || !runs => add(Problem, format!("{} was changed or cannot run. Run: sudo dynamicgpu setup remove, then setup install", guard.path)),
-            Some(_) if !installed("dynamicgpu") => add(Problem, "libvirt can only check VMs if DynamicGPU is installed as a package (/usr/bin/dynamicgpu).".into()),
-            Some(_) => add(Ok, "libvirt refuses to start a VM whose GPU has not been moved.".into()),
+            None if hidden => items.add(Note, "Whether libvirt checks VMs can only be seen with root.".into()),
+            None => items.add(Problem, format!("Nothing stops libvirt from starting a VM before the GPU has moved, which can freeze the computer. {FIX}")),
+            Some(t) if t != guard.text || !runs => items.add(Problem, format!("{} is out of date, was changed or cannot run. {FIX}", guard.path)),
+            Some(_) if !installed("dynamicgpu") => items.add(Problem, "libvirt can only check VMs if DynamicGPU is installed as a package (/usr/bin/dynamicgpu).".into()),
+            // The file alone proves nothing: libvirt has to know about it.
+            Some(_) => match libvirt_unaware(root) {
+                Some(unit) => items.add(Problem, format!("libvirt was started before DynamicGPU's check was added, so it does not use it yet. {unit} has to be restarted once. {FIX}")),
+                None => items.add(Ok, "libvirt refuses to start a VM whose GPU has not been moved.".into()),
+            },
         }
-        add(
+        items.add(
             Note,
             "In the VM's definition, set managed='no' for the GPU and its audio device.".into(),
         );
@@ -216,24 +320,24 @@ pub fn check(
 
     // Our own files.
     let Some(roles) = roles else {
-        add(
+        items.add(
             Problem,
             "The GPU roles are not decided. See: dynamicgpu roles".into(),
         );
-        return items;
+        return items.0;
     };
     let Some(account) = account else {
-        add(
-            Note,
-            "The desktop settings were not checked, because the desktop user is unknown.".into(),
+        items.add(
+            Problem,
+            "The desktop settings were not checked, because it is unclear whose desktop this is. Start DynamicGPU with sudo from the account that uses the desktop.".into(),
         );
-        return items;
+        return items.0;
     };
     let files = match desktop_files(root, roles, account) {
         Result::Ok(files) => files,
         Err(e) => {
-            add(Problem, e.to_string());
-            return items;
+            items.add(Problem, e.to_string());
+            return items.0;
         }
     };
     let state = |f: &OwnFile| fs::read_to_string(root.path(&f.path)).ok();
@@ -241,31 +345,206 @@ pub fn check(
     let exact = files.iter().all(|f| state(f).as_ref() == Some(&f.text));
     let others = other_desktop_settings(root, account);
     if exact {
-        add(Ok, "The desktop is set to use the host GPU.".into());
-        if !root.path("/dev/dri/host-card").exists() {
-            add(
-                Problem,
-                "The name /dev/dri/host-card does not exist yet. Restart the computer.".into(),
+        // Installed is not the same as active, so look at the result.
+        let named = root.device_number(&root.path(HOST_CARD));
+        let card = (roles.host.display.card.as_ref())
+            .and_then(|c| root.device_number(&root.path(&format!("/dev/dri/{c}"))));
+        if named.is_none() {
+            items.renew(
+                Renewal::Restart,
+                format!("The desktop settings are installed, but the name {HOST_CARD} does not exist yet. Restart the computer."),
+            );
+        } else if card.is_some() && named != card {
+            items.renew(
+                Renewal::Restart,
+                format!("{HOST_CARD} names another GPU than the host GPU. Restart the computer."),
+            );
+        } else if desktop_holds(roles) || session_uses_host(root, account.uid) == Some(false) {
+            items.renew(
+                Renewal::LogOut,
+                "The desktop settings are installed, but this session started without them. Log out and back in, once."
+                    .into(),
+            );
+        } else if session_uses_host(root, account.uid) == Some(true) {
+            items.add(Ok, "The running desktop uses the host GPU.".into());
+        } else {
+            items.add(
+                Note,
+                format!("The desktop is set to use the host GPU, but {} has no Plasma session running to confirm it.", account.name),
             );
         }
     } else if present > 0 {
-        add(Problem, "DynamicGPU's desktop files are incomplete, changed, or meant for other GPUs. Run: sudo dynamicgpu setup remove, then setup install".into());
+        let what = "DynamicGPU's desktop files are incomplete, changed, or meant for other GPUs.";
+        match pending(root, roles, account, state_dir) {
+            Pending::Cannot(why) => items.add(Problem, format!("{what} {why}")),
+            _ => items.add(Problem, format!("{what} {FIX}")),
+        }
     } else if let Some(path) = others.first() {
-        add(Ok, format!("The desktop is set up by {path}. switch-to-vm --check tests whether it uses the host GPU."));
+        items.add(Ok, format!("The desktop is set up by {path}. switch-to-vm --check tests whether it uses the host GPU."));
     } else {
-        add(
+        items.add(
             Problem,
-            "The desktop is not tied to the host GPU yet. Run: sudo dynamicgpu setup install"
-                .into(),
+            format!("The desktop is not tied to the host GPU yet. {FIX}"),
         );
     }
+    // Without its Vulkan driver, Vulkan programs would pick the primary GPU.
+    let (_, _, icd, package) = graphics(roles.host.vendor);
+    if icd_file(root, icd).is_none() {
+        items.add(
+            Note,
+            format!("The host GPU has no Vulkan driver, so Vulkan programs may open the primary GPU. Install the package {package}."),
+        );
+    }
+    // Sound, as far as a running session shows it.
+    if session_uses_host(root, account.uid).is_some() {
+        let runs = |name: &str| find_process(root, name, account.uid).is_some();
+        if runs("pulseaudio") {
+            items.add(Problem, "The desktop's sound server is PulseAudio. DynamicGPU needs PipeWire: install pipewire-pulse, which replaces it, then log out and back in.".into());
+        } else if !runs("wireplumber") {
+            items.add(Problem, "WirePlumber is not running, so sound cannot be checked during a switch. Start it as the desktop user: systemctl --user enable --now wireplumber".into());
+        }
+    }
     if load_manifest(state_dir).is_err() {
-        add(
+        items.add(
             Problem,
             "The record of installed files cannot be read.".into(),
         );
     }
-    items
+    items.0
+}
+
+/// Without root this sees Xwayland at least, which follows KWin.
+fn desktop_holds(roles: Roles<'_>) -> bool {
+    let users = &roles.primary.usage.users;
+    users.iter().any(|u| u.holder == Holder::Desktop)
+}
+
+/// Did this person's running Plasma session start with DynamicGPU's settings?
+/// `None` if there is no session, or it cannot be read.
+fn session_uses_host(root: &SystemRoot, uid: u32) -> Option<bool> {
+    let shell = find_process(root, "plasmashell", uid)?;
+    // Unreadable is not the same as unset. The session's scripts run before
+    // both KWin and the shell, so the shell's environment shows them too.
+    fs::read(root.path(&format!("/proc/{}/environ", shell.pid))).ok()?;
+    Some(setting_of(root, shell.pid, "KWIN_DRM_DEVICES").as_deref() == Some(HOST_CARD))
+}
+
+/// libvirt looks for hooks only when its daemon starts. Names the service if it
+/// has been running since before DynamicGPU's check was added.
+pub fn libvirt_unaware(root: &SystemRoot) -> Option<&'static str> {
+    // Linux reports process start times in these units everywhere.
+    const TICKS: u64 = 100;
+    let added = root.path(GUARD_PATH).metadata().ok()?.ctime();
+    let stat = fs::read_to_string(root.path("/proc/stat")).ok()?;
+    let boot: i64 = (stat.lines())
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    [
+        ("libvirtd", "libvirtd.service"),
+        ("virtqemud", "virtqemud.service"),
+    ]
+    .into_iter()
+    .find_map(|(name, unit)| {
+        let started = boot + (find_process(root, name, 0)?.started / TICKS) as i64;
+        (started + 1 < added).then_some(unit)
+    })
+}
+
+/// Any QEMU process, whoever started it.
+pub fn vm_is_running(root: &SystemRoot) -> bool {
+    let processes = sysfs::list_dir_names(root.path("/proc")).unwrap_or_default();
+    processes.iter().any(|pid| {
+        sysfs::read_optional(root.path(&format!("/proc/{pid}/comm")))
+            .is_some_and(|name| name.starts_with("qemu-system"))
+    })
+}
+
+/// What an installation would do now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pending {
+    /// Everything is there and current, or somebody chose another way.
+    Nothing,
+    Install(Vec<OwnFile>),
+    /// DynamicGPU's own, unedited files are replaced: a new version, another
+    /// GPU, or libvirt was added since.
+    Update(Vec<OwnFile>),
+    Cannot(String),
+}
+
+/// Compare the files on the computer with the ones it needs. Writes nothing.
+pub fn pending(
+    root: &SystemRoot,
+    roles: Roles<'_>,
+    account: &Account,
+    state_dir: &Path,
+) -> Pending {
+    let cannot = |why: &str| Pending::Cannot(why.into());
+    if !is_arch(root) {
+        return cannot("Only Arch-based systems are supported.");
+    }
+    if account.uid == 0 {
+        return cannot("Run this with sudo from the account that uses the desktop.");
+    }
+    let manifest = match load_manifest(state_dir) {
+        Ok(manifest) => manifest,
+        Err(e) => {
+            return Pending::Cannot(format!("The record of installed files is unusable: {e}"))
+        }
+    };
+    let files = match plan(root, roles, account) {
+        Ok(files) => files,
+        Err(e) => return Pending::Cannot(e.to_string()),
+    };
+    let old = manifest.as_ref().map_or(&[][..], |m| &m.files);
+    let there = |f: &OwnFile| root.path(&f.path).symlink_metadata().is_ok();
+    if let Some(f) = old.iter().find(|f| there(f) && !unedited(root, f)) {
+        return Pending::Cannot(format!(
+            "{} was changed after DynamicGPU wrote it, so it is left alone. To get DynamicGPU's version, move yours away and run: sudo dynamicgpu setup install",
+            f.path
+        ));
+    }
+    let desktop = |files: &[OwnFile]| files.iter().find(|f| f.owner.is_some()).cloned();
+    if let (Some(a), Some(b)) = (desktop(old), desktop(&files)) {
+        if a.path != b.path {
+            return Pending::Cannot(format!(
+                "The desktop settings belong to another account ({}). Remove them first: sudo dynamicgpu setup remove",
+                a.path
+            ));
+        }
+    }
+    let foreign = |f: &&OwnFile| there(f) && !old.iter().any(|o| o.path == f.path);
+    if let Some(f) = files.iter().find(foreign) {
+        return Pending::Cannot(format!(
+            "{} already exists and was not written by DynamicGPU. Nothing was changed.",
+            f.path
+        ));
+    }
+    let current = |f: &OwnFile| {
+        let runs = root.path(&f.path).metadata().map(|m| m.mode() & 0o111 != 0);
+        old.contains(f) && there(f) && (!f.program || runs.unwrap_or(false))
+    };
+    match manifest {
+        _ if files.len() == old.len() && files.iter().all(current) => Pending::Nothing,
+        Some(_) => Pending::Update(files),
+        None => Pending::Install(files),
+    }
+}
+
+/// Still exactly what DynamicGPU wrote, and not a link to something else.
+fn unedited(root: &SystemRoot, f: &OwnFile) -> bool {
+    let path = root.path(&f.path);
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && fs::read_to_string(&path).is_ok_and(|text| text == f.text)
+}
+
+/// What to do about a desktop that also has the primary GPU open.
+pub fn tie_desktop(root: &SystemRoot) -> &'static str {
+    match root.path(RULE_PATH).exists() {
+        true => "DynamicGPU's desktop settings are installed, but this session started without them. Log out and back in; if that does not help, see: dynamicgpu setup",
+        false => "To tie the desktop to the host GPU, once: choose 3 in the menu or run sudo dynamicgpu setup install, then log out and back in. After that, switching needs neither.",
+    }
 }
 
 fn is_arch(root: &SystemRoot) -> bool {
@@ -351,23 +630,17 @@ fn guard_file(root: &SystemRoot) -> Option<OwnFile> {
 }
 
 fn desktop_files(root: &SystemRoot, roles: Roles<'_>, account: &Account) -> Result<Vec<OwnFile>> {
-    let (egl, vulkan) = match roles.host.vendor {
-        Vendor::Intel => ("50_mesa.json", "intel_icd"),
-        Vendor::Amd => ("50_mesa.json", "radeon_icd"),
-        Vendor::Nvidia => ("10_nvidia.json", "nvidia_icd"),
-        Vendor::Other => return Err(Error::Message("The host GPU is not supported.".into())),
-    };
+    if roles.host.vendor == Vendor::Other {
+        return Err(Error::Message("The host GPU is not supported.".into()));
+    }
+    let (egl, package, vulkan, _) = graphics(roles.host.vendor);
     let egl = format!("/usr/share/glvnd/egl_vendor.d/{egl}");
     if !root.path(&egl).exists() {
         return Err(Error::Message(format!(
-            "{egl} is missing. Install the host GPU's OpenGL driver first."
+            "The host GPU's OpenGL driver is missing ({egl}). Install the package {package}."
         )));
     }
-    let icd_dir = "/usr/share/vulkan/icd.d";
-    let icd = [format!("{vulkan}.json"), format!("{vulkan}.x86_64.json")]
-        .into_iter()
-        .map(|n| format!("{icd_dir}/{n}"))
-        .find(|p| root.path(p).exists());
+    let icd = icd_file(root, vulkan);
 
     let rule = RULE
         .replace("@HOST_BDF@", roles.host.address())
@@ -402,6 +675,27 @@ fn desktop_files(root: &SystemRoot, roles: Roles<'_>, account: &Account) -> Resu
     ])
 }
 
+/// OpenGL vendor file and its package, Vulkan driver name and its package.
+fn graphics(host: Vendor) -> (&'static str, &'static str, &'static str, &'static str) {
+    match host {
+        Vendor::Nvidia => (
+            "10_nvidia.json",
+            "nvidia-utils",
+            "nvidia_icd",
+            "nvidia-utils",
+        ),
+        Vendor::Amd => ("50_mesa.json", "mesa", "radeon_icd", "vulkan-radeon"),
+        _ => ("50_mesa.json", "mesa", "intel_icd", "vulkan-intel"),
+    }
+}
+
+fn icd_file(root: &SystemRoot, name: &str) -> Option<String> {
+    [format!("{name}.json"), format!("{name}.x86_64.json")]
+        .into_iter()
+        .map(|n| format!("/usr/share/vulkan/icd.d/{n}"))
+        .find(|p| root.path(p).exists())
+}
+
 fn manifest_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MANIFEST)
 }
@@ -417,43 +711,52 @@ fn load_manifest(state_dir: &Path) -> Result<Option<Manifest>> {
     }
 }
 
-/// Write the planned files. Call only after the user has agreed to them.
+/// Write the planned files, or bring DynamicGPU's own ones up to date. Call only
+/// after the user has agreed to them.
 pub fn install(
     root: &SystemRoot,
     roles: Roles<'_>,
     account: &Account,
     state_dir: &Path,
 ) -> Result<Vec<String>> {
-    if !is_arch(root) {
-        return Err(Error::Message(
-            "Only Arch-based systems are supported.".into(),
-        ));
-    }
-    if account.uid == 0 {
-        return Err(Error::Message(
-            "Run this with sudo from the account that uses the desktop.".into(),
-        ));
-    }
-    if load_manifest(state_dir)?.is_some() {
-        return Err(Error::Message(
-            "DynamicGPU's files are already installed. Remove them first: sudo dynamicgpu setup remove".into(),
-        ));
-    }
-    let files = plan(root, roles, account)?;
-    if files.is_empty() {
-        return Err(Error::Message(format!(
-            "Nothing to install: {} already chooses the desktop's GPU.",
-            other_desktop_settings(root, account).join(", ")
-        )));
-    }
-    for f in &files {
-        if root.path(&f.path).symlink_metadata().is_ok() {
-            return Err(Error::Message(format!(
-                "{} already exists and was not written by DynamicGPU. Nothing was changed.",
-                f.path
-            )));
+    match pending(root, roles, account, state_dir) {
+        Pending::Cannot(why) => return Err(Error::Message(why)),
+        Pending::Nothing if load_manifest(state_dir)?.is_some() => {
+            return Err(Error::Message(
+                "DynamicGPU's files are already installed and current.".into(),
+            ))
         }
+        Pending::Nothing => {
+            return Err(Error::Message(format!(
+                "Nothing to install: {} already chooses the desktop's GPU.",
+                other_desktop_settings(root, account).join(", ")
+            )))
+        }
+        Pending::Install(_) | Pending::Update(_) => {}
     }
+    let _lock = StateStore::new(state_dir).lock()?;
+    // Again under the lock.
+    let old = load_manifest(state_dir)?;
+    let files = match pending(root, roles, account, state_dir) {
+        Pending::Install(files) | Pending::Update(files) => files,
+        _ => return Err(Error::Message("Another installation was faster.".into())),
+    };
+    if old.is_some() {
+        undo(root, state_dir)?;
+    }
+    write_all(root, files, state_dir).map_err(|e| match old {
+        None => e,
+        Some(old) => Error::Message(match write_all(root, old.files, state_dir) {
+            Ok(_) => format!("{e} The previous files were put back."),
+            Err(_) => format!(
+                "{e} The previous files could not be put back; run: sudo dynamicgpu setup install"
+            ),
+        }),
+    })
+}
+
+/// The caller holds the lock, and none of the files exist.
+fn write_all(root: &SystemRoot, files: Vec<OwnFile>, state_dir: &Path) -> Result<Vec<String>> {
     let mut manifest = Manifest {
         files,
         ..Manifest::default()
@@ -466,10 +769,6 @@ pub fn install(
             .take_while(|d| !root.path(d).exists())
             .collect();
         manifest.directories.extend(missing.into_iter().rev());
-    }
-    let _lock = StateStore::new(state_dir).lock()?;
-    if load_manifest(state_dir)?.is_some() {
-        return Err(Error::Message("Another installation was faster.".into()));
     }
     // Saved first, so an interrupted installation can still be removed.
     write_json(&manifest_path(state_dir), &manifest)?;

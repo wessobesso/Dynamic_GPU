@@ -2,7 +2,7 @@
 
 This page is for programs, such as a virtual machine manager, that switch the GPU through DynamicGPU. People use the terminal commands in [USAGE.md](USAGE.md).
 
-**Status.** The interface has been tested on simulated computers only, like every Rust switching module. The real switch still needs the hardware test build, root, and a computer that DynamicGPU allows. See [VERIFICATION.md](VERIFICATION.md).
+**Status.** This interface has been tested on simulated computers only. The switch behind it has completed two round trips on real hardware, both started by a person: one with the commands, one from the menu. See [VERIFICATION.md](VERIFICATION.md).
 
 ## Terminal and application use
 
@@ -23,7 +23,7 @@ Both run the same switch: the same checks, trial rule, lock, sleep block, verifi
 dynamicgpu switch-to-vm --check --json
 dynamicgpu switch-to-host --check --json
 
-# Switch: as root, from the hardware test build.
+# Switch: as root. --trial only for AMD and Intel GPUs.
 dynamicgpu switch-to-vm --json --authorize switch-to-vm:0000:02:00.0 [--trial]
 dynamicgpu switch-to-host --json --authorize switch-to-host:0000:02:00.0
 ```
@@ -32,11 +32,11 @@ dynamicgpu switch-to-host --json --authorize switch-to-host:0000:02:00.0
 | --- | --- |
 | `--json` | Never ask; print one JSON object for every outcome, including errors |
 | `--authorize <command>:<address>` | Allows this switch of this GPU. Needs `--json` |
-| `--trial` | Agree to try hardware that is not verified. Exists only in the hardware test build, as for people |
+| `--trial` | Agree to test a GPU vendor that is not supported yet (AMD, Intel). Not needed for NVIDIA |
 | `--check` | Run the checks only. Changes nothing |
 | `--state-dir` | Only with `--check`, as for people |
 
-A real switch also needs what it needs for people: root, the hardware test build (`cargo build --release --features physical-switching`), and the default state directory. A normal build answers every switch with `result: "refused"` and `error.code: "not_available"`, after checking the authorization.
+A real switch also needs what it needs for people: root and the default state directory. Without root, the answer is `result: "refused"` and `error.code: "needs_root"`, after checking the authorization.
 
 ## Authorization
 
@@ -53,7 +53,7 @@ switch-to-vm:0000:02:00.0
 
 The authorization is a deliberate confirmation that cannot be given by accident, like the typed `yes`. It is not a security boundary: only root can switch, and root could switch anyway. The program that runs DynamicGPU is responsible for asking its user before it authorizes a switch, for example with `pkexec`.
 
-None of the checks can be skipped through this interface. GPU roles must be confirmed (`sudo ./dynamicgpu` asks on first launch), hardware that DynamicGPU rules out is refused, unverified hardware needs `--trial`, and an unfinished earlier switch blocks both directions.
+None of the checks can be skipped through this interface. GPU roles must be confirmed (`dynamicgpu` asks on first launch), hardware that DynamicGPU rules out is refused, GPUs that are not supported yet need `--trial`, and an unfinished earlier switch blocks both directions.
 
 ## Response
 
@@ -80,7 +80,7 @@ Standard output holds exactly one JSON object, pretty-printed, for every outcome
 | `rollback.attempted` | bool | A failed switch to the VM side was undone |
 | `rollback.succeeded` | bool or null | The GPU is back on Linux, verified. `null` if not attempted |
 | `rollback.problems` | strings | What the rollback's verification found |
-| `hardware_status` | string or null | The status of `check --json` that decided whether a switch may start: `verified`, `unverified`, `revalidation_required`, `unsupported`, … |
+| `hardware_status` | string or null | The status of `check --json` that decided whether a switch may start: `verified`, `unverified`, `revalidation_required`, `experimental` (not supported yet), `unsupported`, … |
 | `assignment.gpu` | string or null | The confirmed primary GPU |
 | `assignment.owner` | string or null | Who has it now: `linux`, `vfio`, `vm`, `mixed`, `nobody` |
 | `assignment.drivers` | array | `[address, kind, driver]` for every moved device |
@@ -119,7 +119,8 @@ A `completed` result whose record does not show the requested side (`vm` or `hos
 | `busy` | Another DynamicGPU command is running |
 | `roles_unconfirmed` | The GPU roles are not confirmed, or no longer match the hardware |
 | `not_allowed` | DynamicGPU does not allow this hardware now; see `hardware_status` and `error.details` |
-| `not_available` | No implementation exists, or this build cannot change devices |
+| `needs_root` | Not started as root |
+| `not_available` | No implementation exists |
 | `wrong_position` | The GPU is already there, or DynamicGPU did not move it |
 | `unfinished` | An earlier switch was interrupted or did not finish cleanly |
 | `preflight` | A check before the first change failed, for example a program using the GPU, a program started with `dynamicgpu run`, or a running VM |
@@ -151,12 +152,12 @@ Without `--json` the exit codes stay as before: 0 for success, 1 for any failure
 A switch to the VM side (`status` shortened):
 
 ```console
-$ sudo dynamicgpu switch-to-vm --json --authorize switch-to-vm:0000:02:00.0 --trial
+$ sudo dynamicgpu switch-to-vm --json --authorize switch-to-vm:0000:02:00.0
 {
   "schema": "dynamicgpu.switch.v1",
   "operation": "switch-to-vm",
   "check_only": false,
-  "trial": true,
+  "trial": false,
   "authorization": { "state": "accepted", "accepted": true, "gpu": "0000:02:00.0", "message": null },
   "result": "completed",
   "started": true,
@@ -231,8 +232,8 @@ These responses were produced on the simulated reference computer.
 ## How an application should use it
 
 1. **Look.** Run `dynamicgpu check --json` and `dynamicgpu status --json` as the user. Show the roles, the selected implementations, `status`, and its `reasons`. Optionally run `switch-to-vm --check --json` as root for every check of a real switch.
-2. **Ask.** Show the user what will move and, if `status` is `unverified` or `revalidation_required`, that the switch is a trial. Only then build the authorization from the `primary` address you showed.
-3. **Run** `switch-to-vm --json --authorize switch-to-vm:<address>` (plus `--trial` if agreed) as root, for example through `pkexec`. Read standard output to its end and parse it as one JSON object.
+2. **Ask.** Show the user what will move and, if `status` is `unverified` or `revalidation_required`, that this exact hardware is not verified. If it is `experimental`, say that it is not supported yet and may freeze the computer, and use `--trial` only if the user insists. Only then build the authorization from the `primary` address you showed.
+3. **Run** `switch-to-vm --json --authorize switch-to-vm:<address>` as root, for example through `pkexec`. Read standard output to its end and parse it as one JSON object.
 4. **Decide** by `result` and the exit code. Treat only `succeeded: true` as success, and check `assignment.owner` (`vfio`) before starting the VM. DynamicGPU's own VM guard also refuses a VM whose GPU is not fully on VFIO.
 5. **Return** the GPU with `switch-to-host --json --authorize switch-to-host:<address>` after the VM has stopped. Always return it with the same tool that moved it; the record of the older scripts is separate.
 
@@ -251,4 +252,5 @@ Rules:
 - `--check` and `--trial` behave the same with and without `--json`.
 - The menu, `status --json`, `check --json`, and `discover --json` are unchanged.
 - `status --json` has one added field, `started`: `programs` (each with `pid` and `name`) lists the programs started on the primary GPU with `dynamicgpu run`, and `complete` says whether every process could be inspected. See [OFFLOAD.md](OFFLOAD.md).
+- Each entry of `users` in `status --json` has two added fields: `holder` (`desktop`, `service`, `sound` or `program`) and `unit` (its systemd service, or `null`). Only `desktop` and `program` block a switch.
 - Hardware detection, role selection, and the NVIDIA, AMD and Intel switching modules are unchanged. The switching engine now also records, for both modes, whether the switch started, what the verification and rollback found, and a cause for each refusal.

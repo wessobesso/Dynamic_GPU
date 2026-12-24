@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::types::{DrmConnector, IommuGroup, PciAddress};
 
 pub use related::{RelatedDevice, Relation};
-pub use usage::{GpuUsage, GpuUser};
+pub use usage::{GpuUsage, GpuUser, Holder};
 
 const PCI_DEVICES: &str = "/sys/bus/pci/devices";
 

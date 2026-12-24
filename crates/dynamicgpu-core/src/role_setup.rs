@@ -225,7 +225,7 @@ impl FirstLaunch<'_> {
         }
         match confirm(self.root, self.state_dir, roles, self.input, self.out)? {
             Confirmation::Saved(_) => {
-                writeln!(self.out, "The roles are confirmed. Opening the menu.\n")?;
+                writeln!(self.out, "The roles are confirmed.\n")?;
                 Ok(Next::OpenMenu)
             }
             Confirmation::Declined => self.declined(),

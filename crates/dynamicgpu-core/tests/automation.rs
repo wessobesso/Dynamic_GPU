@@ -8,6 +8,7 @@ mod common;
 use common::sim::*;
 use dynamicgpu_core::selection::Registry;
 use dynamicgpu_core::shared::record::StateStore;
+use dynamicgpu_core::shared::system::System;
 use dynamicgpu_core::switching::automation::{self, exit, permit, Response};
 use dynamicgpu_core::switching::Direction::{self, ToHost, ToVm};
 use serde_json::Value;
@@ -297,18 +298,47 @@ fn unsupported_hardware_is_refused() {
     assert_eq!(error_code(&json), "not_allowed");
 }
 
-/// The trial rule is the same as for people: unverified hardware needs `--trial`.
-/// (A simulated computer can never be verified, so that case has no test here.)
+/// The trial rule is the same as for people: only GPUs that are not supported
+/// yet need `--trial`, and the caller can see why.
 #[test]
-fn unverified_hardware_needs_a_trial() {
+fn only_unsupported_vendors_need_a_trial() {
     let mut sim = reference_sim();
     let (json, code) = call(&mut sim, ToVm, Some(&authorization(ToVm)), false, false);
+    assert_eq!(code, exit::OK, "{json:#}");
+    assert_eq!(json["hardware_status"], "unverified");
+
+    let machine = common::Machine::intel()
+        .intel_igpu("i915")
+        .screen("0000:00:02.0", "eDP-1")
+        .function(
+            &["0000:00:1f.3"],
+            (0x8086, 0x7a50),
+            0x040300,
+            "snd_hda_intel",
+            9,
+        )
+        .amd_card("0000:00:01.0", 1, 30);
+    let mut sim = Sim::new(machine.fixture().clone());
+    let gpu = {
+        let inventory = dynamicgpu_core::hardware::discover(System::root(&sim)).unwrap();
+        let card = inventory
+            .gpus
+            .iter()
+            .find(|g| g.address() != "0000:00:02.0");
+        card.unwrap().address().to_string()
+    };
+    let authorization = format!("switch-to-vm:{gpu}");
+    let (json, code) = call(&mut sim, ToVm, Some(&authorization), false, false);
     assert_eq!(code, exit::REFUSED, "{json:#}");
     assert_eq!(error_code(&json), "not_allowed");
-    assert_eq!(json["hardware_status"], "unverified");
+    assert_eq!(json["hardware_status"], "experimental");
     assert_eq!(json["authorization"]["state"], "accepted");
+    assert!(json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--trial"));
     assert!(sim.ops.is_empty());
-    let (json, code) = switch(&mut sim, ToVm);
+    let (json, code) = call(&mut sim, ToVm, Some(&authorization), true, false);
     assert_eq!(code, exit::OK, "{json:#}");
 }
 

@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
@@ -177,17 +178,18 @@ fn other_nvidia_layouts_and_the_xe_driver() {
 // ---------------------------------------------------------------- refusals
 
 #[test]
-fn unverified_hardware_needs_explicit_agreement() {
+fn unverified_hardware_needs_no_trial_but_is_never_called_verified() {
     let mut sim = reference_sim();
     let report = sim.request(ToVm, false, false);
-    expect(&report, Outcome::Refused);
-    assert!(sim.ops.is_empty());
+    expect(&report, Outcome::Completed);
+    let status = dynamicgpu_core::selection::Status::Unverified;
+    assert_eq!(report.trace.selection, Some(status));
 }
 
 #[test]
 fn unsafe_starting_conditions_are_refused() {
     type Setup = fn(&mut Sim);
-    let cases: [(&str, Setup, &str); 18] = [
+    let cases: [(&str, Setup, &str); 20] = [
         (
             "GPU open",
             |s| s.start_process(5000, "game", &["195:0"]),
@@ -200,8 +202,24 @@ fn unsafe_starting_conditions_are_refused() {
         ),
         (
             "HDMI sound open",
-            |s| s.start_process(5000, "wireplumber", &["116:2"]),
-            "in use by wireplumber",
+            |s| s.start_process(5000, "alsamixer", &["116:2"]),
+            "in use by alsamixer",
+        ),
+        (
+            "a program that only calls itself a driver service",
+            |s| s.start_process(5000, "nvidia-powerd", &["195:0"]),
+            "in use by nvidia-powerd",
+        ),
+        (
+            "logind holds the GPU for KWin",
+            |s| {
+                s.start_process(5000, "systemd-logind", &["226:0"]);
+                s.put(
+                    "/proc/5000/cgroup",
+                    "0::/system.slice/systemd-logind.service",
+                );
+            },
+            "The desktop itself has it open. To tie the desktop to the host GPU",
         ),
         (
             "hidden process",
@@ -729,7 +747,7 @@ fn a_vm_that_starts_during_the_checks_keeps_its_gpu() {
 }
 
 #[test]
-fn changed_software_can_be_verified_again_in_a_trial() {
+fn changed_software_does_not_need_a_trial() {
     let mut registry = usable_registry();
     registry.verified[0].rust = true;
     for trial in [false, true] {
@@ -746,12 +764,140 @@ fn changed_software_can_be_verified_again_in_a_trial() {
             authorized_gpu: None,
         };
         let report = switch(&mut sim, &request);
-        match trial {
-            true => expect(&report, Outcome::Completed),
-            false => {
-                expect(&report, Outcome::Refused);
-                assert!(report.reasons[0].contains("has changed"), "{report:?}");
-            }
-        }
+        expect(&report, Outcome::Completed);
+        assert_eq!(
+            report.trace.selection,
+            Some(dynamicgpu_core::selection::Status::RevalidationRequired)
+        );
     }
+}
+
+// ------------------------------------------------- services and the sound server
+
+const POWERD: &str = "nvidia-powerd.service";
+
+/// A usual NVIDIA laptop: a driver service and WirePlumber have the GPU open.
+fn busy_laptop() -> Sim {
+    let mut sim = reference_sim();
+    sim.start_service(POWERD, 700);
+    sim.start_wireplumber();
+    sim
+}
+
+/// The service runs again, and no reservation is left behind.
+#[track_caller]
+fn restored(sim: &Sim, case: &str) {
+    let now = fs::read_to_string(sim.path("/proc/700/comm"));
+    assert_eq!(now.as_deref().ok(), Some("nvidia-powerd"), "{case}");
+    assert!(sim.reserved.is_empty(), "{case}");
+}
+
+#[test]
+fn services_and_sound_let_go_first_and_come_back_last() {
+    let mut sim = busy_laptop();
+    expect(&sim.check(ToVm), Outcome::Ready);
+    assert!(sim.ops.is_empty(), "a check stops nothing");
+    restored(&sim, "after a check");
+    for cycle in 0..3 {
+        sim.ops.clear();
+        expect(&sim.run(ToVm), Outcome::Completed);
+        let mut want: Vec<&str> = SCRIPT_TO_VM.to_vec();
+        want.insert(3, "systemctl stop nvidia-powerd.service");
+        assert_eq!(sim.ops, want, "cycle {cycle}");
+        assert_eq!(sim.not_on_vfio(), [""; 0]);
+        assert!(sim.reserved.is_empty());
+
+        // A new process returns the GPU, so the service comes from the record.
+        sim.ops.clear();
+        expect(&sim.run(ToHost), Outcome::Completed);
+        let mut want: Vec<&str> = SCRIPT_TO_HOST.to_vec();
+        want.push("systemctl start nvidia-powerd.service");
+        assert_eq!(sim.ops, want, "cycle {cycle}");
+        assert_eq!(sim.not_on_host(), [""; 0]);
+        restored(&sim, "after a cycle");
+    }
+}
+
+#[test]
+fn whoever_does_not_let_go_stops_the_switch_before_any_change() {
+    let mut sim = busy_laptop();
+    sim.stubborn_sound = true;
+    let report = sim.run(ToVm);
+    expect(&report, Outcome::Refused);
+    assert!(
+        report.reasons[0].contains("in use by wireplumber"),
+        "{report:#?}"
+    );
+    assert!(
+        sim.ops.iter().all(|o| !o.contains("0000:")),
+        "{:?}",
+        sim.ops
+    );
+    restored(&sim, "stubborn sound");
+    assert!(sim.may_sleep("AllowSuspend"));
+    assert_ne!(sim.saved_position().as_deref(), Some("moving"));
+    // Nothing is left over that would stop the next attempt.
+    sim.stubborn_sound = false;
+    expect(&sim.run(ToVm), Outcome::Completed);
+
+    let mut sim = busy_laptop();
+    sim.stubborn_service = true;
+    let report = sim.run(ToVm);
+    expect(&report, Outcome::Refused);
+    assert!(report.reasons[0].contains("did not stop"), "{report:#?}");
+    assert!(
+        sim.ops.iter().all(|o| !o.contains("0000:")),
+        "{:?}",
+        sim.ops
+    );
+    assert!(sim.may_sleep("AllowSuspend") && sim.reserved.is_empty());
+}
+
+#[test]
+fn a_rollback_also_restores_services_and_sound() {
+    let steps = {
+        let mut sim = busy_laptop();
+        expect(&sim.run(ToVm), Outcome::Completed);
+        sim.ops.len()
+    };
+    for step in 4..steps {
+        let mut sim = busy_laptop();
+        sim.fault_at.insert(step, Fault::Refused);
+        let report = sim.run(ToVm);
+        expect(&report, Outcome::RolledBack);
+        assert_eq!(sim.not_on_host(), [""; 0], "step {step}");
+        restored(&sim, &format!("step {step}"));
+    }
+}
+
+#[test]
+fn a_service_that_does_not_come_back_is_reported_but_the_gpu_is_home() {
+    let mut sim = busy_laptop();
+    expect(&sim.run(ToVm), Outcome::Completed);
+    sim.stubborn_service = true;
+    let report = sim.run(ToHost);
+    expect(&report, Outcome::Completed);
+    assert!(
+        report.reasons[0].contains("sudo systemctl start nvidia-powerd.service"),
+        "{report:#?}"
+    );
+    assert_eq!(sim.not_on_host(), [""; 0]);
+}
+
+#[test]
+fn an_untied_desktop_gets_the_way_out() {
+    // KWin logs nothing at all when it has no settings, as on a fresh system.
+    let mut sim = reference_sim();
+    sim.replies.insert("journalctl".into(), yes("unrelated\n"));
+    let report = sim.check(ToVm);
+    expect(&report, Outcome::Refused);
+    assert!(
+        report.reasons[0].contains("no fixed GPU")
+            && report.reasons[0].contains("setup install, then log out"),
+        "{report:#?}"
+    );
+    // Without a journal entry, KWin's own environment decides.
+    let environment = "KWIN_DRM_DEVICES=/dev/dri/intel-card\0";
+    sim.put(&format!("/proc/{KWIN}/environ"), environment);
+    expect(&sim.check(ToVm), Outcome::Ready);
 }

@@ -9,7 +9,8 @@ use super::HostGpu;
 use crate::discovery::{sysfs, SystemRoot};
 use crate::hardware::{self, Inventory};
 use crate::roles::Roles;
-use crate::shared::device::{driver_of, fail, DeviceGroup, Step};
+use crate::setup::tie_desktop;
+use crate::shared::device::{driver_of, fail, DeviceGroup, Step, Stop};
 use crate::shared::system::{Query, Reply, System, User};
 use crate::types::PciAddress;
 
@@ -22,10 +23,10 @@ pub struct Maker {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Process {
-    pid: u32,
+pub(crate) struct Process {
+    pub(crate) pid: u32,
     /// Tells a process apart from a later one that reuses its PID.
-    started: u64,
+    pub(crate) started: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -106,18 +107,37 @@ impl PlasmaHost {
 }
 
 impl HostGpu for PlasmaHost {
+    fn user(&mut self, system: &mut dyn System) -> Step<User> {
+        Ok(self.desktop(system)?.user)
+    }
+
     fn check_startup(&mut self, system: &mut dyn System) -> Step {
         let pid = self.desktop(system)?.kwin.pid;
         let journal = ask(system, Query::new("journalctl", &["-b", "--no-pager"]))?;
         let marker = format!("kwin_wayland[{pid}]: KWIN environment variables");
-        let Some(line) = journal.lines().find(|l| l.contains(&marker)) else {
-            return fail("There is no record of how KWin was started.");
+        // The journal quotes each setting: "NAME=value". KWin writes nothing if it
+        // has no settings, and old entries may be gone, so its own environment
+        // decides then.
+        let logged = journal.lines().find(|l| l.contains(&marker)).map(|line| {
+            line.split('"')
+                .find_map(|part| part.strip_prefix("KWIN_DRM_DEVICES="))
+                .map(String::from)
+        });
+        let root = system.root();
+        let devices = match logged {
+            Some(devices) => devices,
+            None => setting_of(root, pid, "KWIN_DRM_DEVICES"),
         };
-        // The journal quotes each setting: "NAME=value".
-        let devices = line
-            .split('"')
-            .find_map(|part| part.strip_prefix("KWIN_DRM_DEVICES="));
-        same_device(system.root(), "KWin was started with", devices, &self.card)
+        same_device(
+            root,
+            "KWin was started with",
+            devices.as_deref(),
+            &self.card,
+        )
+        .map_err(|stop| match stop {
+            Stop::Failed(why) => Stop::Failed(format!("{why} {}", tie_desktop(root))),
+            other => other,
+        })
     }
 
     fn check_desktop(&mut self, system: &mut dyn System) -> Step {
@@ -369,18 +389,7 @@ fn find_desktop(system: &mut dyn System) -> Step<Desktop> {
             return fail("The Plasma shell is not running.");
         };
         // Plasma is a client of the right compositor, so it knows the display name.
-        let environment = fs::read(root.path(&format!("/proc/{}/environ", shell.pid)));
-        let Some(wayland_display) =
-            environment
-                .unwrap_or_default()
-                .split(|b| *b == 0)
-                .find_map(|e| {
-                    let value = std::str::from_utf8(e)
-                        .ok()?
-                        .strip_prefix("WAYLAND_DISPLAY=")?;
-                    Some(value.to_string())
-                })
-        else {
+        let Some(wayland_display) = setting_of(root, shell.pid, "WAYLAND_DISPLAY") else {
             return fail("The desktop's Wayland display could not be found.");
         };
         return Ok(Desktop {
@@ -394,9 +403,18 @@ fn find_desktop(system: &mut dyn System) -> Step<Desktop> {
     fail("Nobody is using the desktop on this computer's main seat.")
 }
 
+/// One setting from the environment a process was started with.
+pub(crate) fn setting_of(root: &SystemRoot, pid: u32, name: &str) -> Option<String> {
+    let environment = fs::read(root.path(&format!("/proc/{pid}/environ"))).ok()?;
+    environment.split(|b| *b == 0).find_map(|e| {
+        let value = std::str::from_utf8(e).ok()?.strip_prefix(name)?;
+        value.strip_prefix('=').map(String::from)
+    })
+}
+
 /// The oldest process with this name and owner. A desktop starts its own
 /// compositor first; later ones are nested windows or tests.
-fn find_process(root: &SystemRoot, name: &str, uid: u32) -> Option<Process> {
+pub(crate) fn find_process(root: &SystemRoot, name: &str, uid: u32) -> Option<Process> {
     sysfs::list_dir_names(root.path("/proc"))
         .ok()?
         .iter()

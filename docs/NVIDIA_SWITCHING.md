@@ -1,7 +1,7 @@
 # NVIDIA switching in Rust
 
-**Updated:** 2026-12-20  
-**Status:** implemented and simulated. **Not physically verified.** It has never moved a real GPU.
+**Updated:** 2026-12-24
+**Status:** implemented and simulated. On 2026-12-24 it completed two round trips without a VM on the reference laptop, the second with the normal package; see [VERIFICATION.md](VERIFICATION.md#switches-with-this-program). **Not verified yet:** that needs the [full test](COMPATIBILITY.md#8-testing).
 
 This is roadmap step 2. The verified way to switch is still the scripts in `reports/r0/`, which are unchanged.
 
@@ -23,9 +23,9 @@ Paths are relative to `crates/dynamicgpu-core/src/`.
 
 The order of every change is the same as in the scripts. The tests compare it line by line.
 
-**To the VM side:** check everything → load VFIO → reserve the devices for VFIO → keep them awake → move the audio function → check the desktop → move the GPU → check and verify.
+**To the VM side:** check everything → load VFIO → block sleep → pause driver services and reserve the GPU's audio card → confirm that nothing uses the GPU → reserve the devices for VFIO → keep them awake → move the audio function → check the desktop → move the GPU → check and verify.
 
-**Back to Linux:** check that no VM uses the GPU → reserve the devices for their Linux drivers → keep them awake → detach audio, then the GPU → attach the GPU → wait for its display device → `nvidia-smi` → attach audio → restore power settings → check and verify.
+**Back to Linux:** check that no VM uses the GPU → reserve the devices for their Linux drivers → keep them awake → detach audio, then the GPU → attach the GPU → wait for its display device → `nvidia-smi` → attach audio → restore power settings → check and verify → start the paused services.
 
 Other functions of the same GPU, such as USB-C, move together with audio. A GPU without them works too.
 
@@ -53,6 +53,7 @@ Progress is saved in `/var/lib/dynamicgpu/switch.json`, with a log for each swit
 | After a driver crash, continues or rolls back | Stops at once, as after a hang | A crashed driver leaves locks behind, so another write can hang |
 | Checks for a running VM once on the way back | Checks again just before taking the GPU from VFIO | A VM may have started meanwhile, and detaching its GPU would hang |
 | Does not block sleep | [Blocks it](USAGE.md#sleep-protection) until the GPU is verified back on Linux | Sleeping with the GPU away could crash the computer |
+| Need `nvidia-powerd` off and a hand-made WirePlumber rule | Pauses driver services, and reserves the audio card through `ReserveDevice1` | Both keep the GPU open on a usual installation |
 | Looks for GPU users once | Looks again just before detaching the GPU | A program may have opened it meanwhile, which can hang the driver |
 | Finds users by device path | Finds them by device number, including all shared NVIDIA nodes, and refuses if any process cannot be inspected | Stricter |
 | Renderer must be "Mesa Intel(R) Graphics (ARL)" | Any Intel renderer, on `i915` or `xe` | Not tied to one CPU |
@@ -66,8 +67,8 @@ Not carried over: the three-second wait while detached, the optional `nvidia-smi
 
 ## Protection against accidental use
 
-- In normal builds, the switching code has no way to write to a device. `switch-to-vm` and `switch-to-host` accept only `--check`.
-- The `physical-switching` build feature adds that code. Even then, unverified hardware needs `--trial` and a typed "yes".
+- Only `LiveSystem::physical` can write to a device. It is created after a typed `yes`, or a valid authorization from a program, and only as root. Checks use `LiveSystem::read_only`, which cannot write.
+- Unverified hardware is named before the question.
 - Every other condition in [ARCHITECTURE.md](ARCHITECTURE.md#discovery-and-selection) still applies.
 
 ## What the simulation covers
@@ -79,6 +80,7 @@ Not carried over: the three-second wait while detached, the optional `nvidia-smi
 - Two failures in one switch, including during rollback.
 - Each question to the system failing in turn.
 - An interruption at each device step on the way to the VM side.
+- `nvidia-powerd` and WirePlumber letting go, refusing to, and coming back after a switch or a rollback.
 - A program opening the GPU, KWin restarting, and sound disappearing in mid-switch.
 - NVIDIA GPUs without audio, at other addresses and with USB-C functions, and an `xe` host GPU.
 
@@ -96,13 +98,15 @@ The simulated kernel behaves as the scripts' logs say it should. Only real hardw
 - that commands run as the desktop user work when DynamicGPU runs as root
 - that Ctrl+C or a closed terminal does not interrupt a switch
 
+The two round trips on the reference laptop have shown that the driver lets go and starts again, and that the commands run as the desktop user work. The other points are still open.
+
 ## Before and during a physical test
 
 Each stage needs the owner's approval.
 
-1. Confirm the roles: `sudo ./dynamicgpu` asks on first launch.
+1. Confirm the roles: `dynamicgpu` asks on first launch.
 2. Run `sudo dynamicgpu switch-to-vm --check`. It changes nothing and covers the root-only checks.
-3. Build with `--features physical-switching`. Save all work and have a second way to reach the computer.
+3. Save all work and have a second way to reach the computer.
 4. Switch to VFIO and back without a VM.
 5. Repeat with a VM session, then follow the [physical test](COMPATIBILITY.md#8-testing).
 6. Test refusal while a program uses the GPU.

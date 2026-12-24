@@ -1,23 +1,51 @@
-//! `dynamicgpu menu`: the numbered menu that `./dynamicgpu` opens.
+//! `dynamicgpu`, or `dynamicgpu menu`: the guided setup and the numbered menu.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use dynamicgpu_core::assistant::{Helper, Shown};
 use dynamicgpu_core::discovery::SystemRoot;
-use dynamicgpu_core::hardware;
+use dynamicgpu_core::hardware::{self, Gpu};
 use dynamicgpu_core::live::LiveSystem;
 use dynamicgpu_core::menu::{Backend, Menu};
 use dynamicgpu_core::requirements::{Failed, Installer, Next, Privilege, Setup};
 use dynamicgpu_core::role_setup::FirstLaunch;
 use dynamicgpu_core::roles::DEFAULT_STATE_DIR;
 use dynamicgpu_core::roles::{self, RoleStore, Suggestion};
-use dynamicgpu_core::selection::Registry;
+use dynamicgpu_core::selection::{select, Registry};
+use dynamicgpu_core::setup::Account;
 use dynamicgpu_core::switching::{switch, Report, Request};
+use dynamicgpu_core::welcome;
+
+use crate::setup_cli::LiveHelper;
 
 struct Live<'a> {
     state_dir: &'a Path,
+}
+
+impl Live<'_> {
+    fn helper(&self) -> LiveHelper<'_> {
+        LiveHelper {
+            state_dir: self.state_dir,
+        }
+    }
+}
+
+impl Helper for Live<'_> {
+    fn account(&self) -> Option<Account> {
+        self.helper().account()
+    }
+    fn cannot_write(&self) -> Option<String> {
+        self.helper().cannot_write()
+    }
+    fn name_host_gpu(&mut self, host: &Gpu) -> Result<(), String> {
+        self.helper().name_host_gpu(host)
+    }
+    fn restart_service(&mut self, unit: &str) -> Result<(), String> {
+        self.helper().restart_service(unit)
+    }
 }
 
 impl Backend for Live<'_> {
@@ -26,12 +54,6 @@ impl Backend for Live<'_> {
     }
 
     fn cannot_change(&self) -> Option<String> {
-        if !cfg!(feature = "physical-switching") {
-            return Some(
-                "this build cannot change devices: switching has only been tested in simulation."
-                    .into(),
-            );
-        }
         // The lock lives there, so another location could allow two switches at once.
         if self.state_dir != Path::new(DEFAULT_STATE_DIR) {
             return Some("--state-dir can only be used to look.".into());
@@ -53,13 +75,6 @@ impl Backend for Live<'_> {
     }
 }
 
-#[cfg(not(feature = "physical-switching"))]
-fn change(request: &Request<'_>) -> Report {
-    // cannot_change() stops the menu before this. Still, never change anything.
-    switch(&mut LiveSystem::read_only(), request)
-}
-
-#[cfg(feature = "physical-switching")]
 fn change(request: &Request<'_>) -> Report {
     use dynamicgpu_core::switching::Cause;
     match crate::hardware_cli::StayAwake::start() {
@@ -68,7 +83,52 @@ fn change(request: &Request<'_>) -> Report {
     }
 }
 
-fn is_root() -> bool {
+/// `false` if the input ended.
+fn pause(to: &str) -> Result<bool> {
+    print!("\nPress Enter to {to}.");
+    io::stdout().flush()?;
+    let more = io::stdin().read_line(&mut String::new())? > 0;
+    println!();
+    Ok(more)
+}
+
+/// Almost everything here needs root, so offer to start again through sudo.
+/// Returns if the user prefers only to look, or if nobody could answer.
+fn ask_for_root(state_dir: &Path) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let sudo = Path::new("/usr/bin/sudo");
+    if is_root()
+        || state_dir != Path::new(DEFAULT_STATE_DIR)
+        || !io::stdin().is_terminal()
+        || !sudo.exists()
+    {
+        return Ok(());
+    }
+    print!(
+        "DynamicGPU needs administrator rights to save its settings, to see every program\n\
+         that uses the GPU, and to move it. It still asks before every change.\n\n\
+         Continue with sudo? [Y/n] "
+    );
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    println!();
+    if !matches!(answer.trim(), "" | "y" | "Y" | "yes") || answer.is_empty() {
+        println!("Continuing without. DynamicGPU can only look.\n");
+        return Ok(());
+    }
+    let mut command = std::process::Command::new(sudo);
+    // sudo drops the environment, and the hints should name the launcher.
+    if let Ok(launcher) = std::env::var("DYNAMICGPU_LAUNCHER") {
+        command
+            .arg("env")
+            .arg(format!("DYNAMICGPU_LAUNCHER={launcher}"));
+    }
+    let error = command.arg(std::env::current_exe()?).arg("menu").exec();
+    Err(error).context("sudo could not start")
+}
+
+pub(crate) fn is_root() -> bool {
     std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
 }
 
@@ -192,7 +252,7 @@ fn writable(dir: &Path) -> bool {
 
 /// How the user started DynamicGPU, with root: the launcher in the project
 /// folder sets DYNAMICGPU_LAUNCHER to the path it was started by.
-fn restart_command(state_dir: &Path) -> String {
+pub(crate) fn restart_command(state_dir: &Path) -> String {
     let launcher = std::env::var("DYNAMICGPU_LAUNCHER").ok();
     restart(launcher.as_deref(), &program_name(), state_dir)
 }
@@ -200,7 +260,9 @@ fn restart_command(state_dir: &Path) -> String {
 fn restart(launcher: Option<&str>, program: &str, state_dir: &Path) -> String {
     let start = match launcher {
         Some(launcher) if !launcher.is_empty() => launcher.to_string(),
-        _ => format!("{program} menu"),
+        // --state-dir belongs to the menu command.
+        _ if state_dir != Path::new(DEFAULT_STATE_DIR) => format!("{program} menu"),
+        _ => program.to_string(),
     };
     format!("sudo {start}{}", state_dir_arg(state_dir))
 }
@@ -221,11 +283,57 @@ fn state_dir_arg(state_dir: &Path) -> String {
 }
 
 pub fn cmd_menu(state_dir: &Path) -> Result<()> {
+    ask_for_root(state_dir)?;
+    // Later launches skip all of this, unless something is missing again.
+    let new_here = matches!(RoleStore::new(state_dir).load(), Ok(None));
+    let step = |number, name| match new_here {
+        true => welcome::step(&mut io::stdout(), number, name),
+        false => Ok(()),
+    };
+    if new_here {
+        welcome::overview(&mut io::stdout())?;
+        if !pause("start")? {
+            return Ok(());
+        }
+    }
+    step(1, "Requirements")?;
     if setup(state_dir)? == Next::Exit {
         return Ok(());
     }
+    if new_here {
+        println!("Done. The packages DynamicGPU can install are all there.");
+    }
+    step(2, "GPUs")?;
     if first_launch(state_dir)? == Next::Exit {
         return Ok(());
+    }
+    if new_here {
+        step(3, "Compatibility")?;
+        let inventory = hardware::discover(&SystemRoot::live())?;
+        let saved = RoleStore::new(state_dir).load()?;
+        let selection = select(&inventory, saved.as_ref(), &Registry::current());
+        welcome::compatibility(&mut io::stdout(), &selection)?;
+    }
+    step(4, "Settings")?;
+    match crate::setup_cli::first_launch(state_dir) {
+        Ok(Shown::OnlyNeeds(_)) => {
+            println!("\nThe setup is saved. You can close DynamicGPU now.");
+            return Ok(());
+        }
+        Ok(Shown::Nothing) if !new_here => {}
+        Ok(shown) => {
+            if shown == Shown::Nothing {
+                println!("Nothing to change here.");
+            }
+            if !pause("open the menu")? {
+                return Ok(());
+            }
+        }
+        // The menu and `setup` show the problem again.
+        Err(e) => {
+            eprintln!("The settings were not finished: {e:#}\nTo try again, choose 3 in the menu.");
+            pause("open the menu")?;
+        }
     }
     let registry = Registry::current();
     let (stdin, stdout) = (io::stdin(), io::stdout());
@@ -253,11 +361,8 @@ mod tests {
             restart(Some("./dynamicgpu"), "x", default),
             "sudo ./dynamicgpu"
         );
-        assert_eq!(restart(None, "dynamicgpu", default), "sudo dynamicgpu menu");
-        assert_eq!(
-            restart(Some(""), "dynamicgpu", default),
-            "sudo dynamicgpu menu"
-        );
+        assert_eq!(restart(None, "dynamicgpu", default), "sudo dynamicgpu");
+        assert_eq!(restart(Some(""), "dynamicgpu", default), "sudo dynamicgpu");
         assert_eq!(
             restart(Some("./dynamicgpu"), "x", Path::new("/tmp/s")),
             "sudo ./dynamicgpu --state-dir /tmp/s"

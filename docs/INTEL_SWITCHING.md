@@ -1,7 +1,7 @@
 # Intel switching
 
-**Updated:** 2026-12-20  
-**Status:** implemented and simulated. **Not physically verified.** No Intel graphics card has ever run this code.
+**Updated:** 2026-12-24
+**Status: not supported yet.** The code is work in progress: it has only run in simulation. DynamicGPU runs it only in an explicit [trial](INSTALL.md#testing-cards-that-are-not-supported-yet). No Intel graphics card has ever run this code.
 
 This is roadmap step 5: Intel Arc cards as the primary GPU, on the `xe` or `i915` driver. The sequence is based on the Linux kernel source and public reports. None of the reports found shows an Arc card returning to Linux after a VM, so that is the biggest unknown.
 

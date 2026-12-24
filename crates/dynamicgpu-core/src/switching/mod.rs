@@ -25,6 +25,7 @@ use crate::shared::checks::{
 };
 use crate::shared::device::{DeviceGroup, Step, Stop};
 use crate::shared::record::{boot_id, Position, Run, StateStore};
+use crate::shared::release::{self, Reservations};
 use crate::shared::system::System;
 use crate::sleep;
 
@@ -61,9 +62,9 @@ pub enum Cause {
     RolesUnconfirmed,
     /// The caller authorized another GPU than the confirmed primary GPU.
     AuthorizationMismatch,
-    /// The hardware is not supported, not ready, or needs a trial that was not agreed to.
+    /// The hardware is not supported, not ready, or never tested and no trial was agreed to.
     NotAllowed,
-    /// No implementation exists, or this build cannot change devices.
+    /// No implementation exists.
     NotAvailable,
     /// The GPU is already where it was asked to go, or was never moved.
     WrongPosition,
@@ -130,7 +131,7 @@ pub struct Request<'a> {
     pub direction: Direction,
     pub registry: &'a Registry,
     pub state_dir: &'a Path,
-    /// The user explicitly agreed to try hardware that has not been verified.
+    /// The user explicitly agreed to try code that has never moved a real GPU.
     pub trial: bool,
     /// Run every check, then stop. Changes nothing.
     pub check_only: bool,
@@ -235,6 +236,11 @@ fn attempt(
         .load(&root)
         .map_err(|e| (Cause::System, e.to_string()))?;
 
+    // What the last switch stopped, this one has to start again.
+    let paused = match (request.direction, &record) {
+        (Direction::ToHost, Some(r)) => r.paused.clone(),
+        _ => Vec::new(),
+    };
     let devices = match (request.direction, record) {
         (Direction::ToVm, record) => {
             match record.map(|r| r.position) {
@@ -257,8 +263,8 @@ fn attempt(
                 true if selection.status == Status::Unsupported => {
                     return Err((Cause::NotAllowed, selection.reasons.join(" ")))
                 }
-                true if !selection.switching_allowed() => {
-                    lines.push("Apart from the checks below, switching is blocked because:".into());
+                true if selection.status != Status::Verified => {
+                    lines.push("Apart from the checks below:".into());
                     lines.extend(selection.reasons.iter().map(|r| format!("  {r}")));
                 }
                 true => {}
@@ -339,6 +345,7 @@ fn attempt(
         }
     };
     let mut run = Run::new(system, &store, boot, devices.clone(), file, request.echo);
+    *run.paused() = paused;
     let mut job = Job {
         run: &mut run,
         root: &root,
@@ -506,15 +513,36 @@ impl Job<'_, '_> {
         }
         self.run
             .log("Sleep is blocked until the GPU is back on Linux.");
+        // From here on the driver services and the sound server have let go, and
+        // every way out has to undo that.
+        let mut held = Reservations::default();
+        let freed = self
+            .host
+            .user(self.run.system)
+            .and_then(|user| release::let_go(self.run, self.devices, &user, &mut held));
         // On disk before the first change, so a crash is always noticed.
-        if let Err(e) = self.run.milestone("ready to move") {
-            return self.refuse_untouched(format!("Progress cannot be saved: {e}"), Cause::System);
+        let ready = match freed {
+            Err(stop) => Err((explain(stop), Cause::Preflight)),
+            Ok(()) => (self.run.milestone("ready to move"))
+                .map_err(|e| (format!("Progress cannot be saved: {e}"), Cause::System)),
+        };
+        if let Err((why, cause)) = ready {
+            release::end_reservations(self.run, held);
+            let (outcome, mut reasons, cause) = self.refuse_untouched(why, cause);
+            reasons.extend(release::start_services(self.run));
+            return (outcome, reasons, cause);
         }
         self.trace.started = true;
+        let ending = self.move_over(&mark);
+        // The audio part is with VFIO now, or back where it was.
+        release::end_reservations(self.run, held);
+        ending
+    }
 
+    fn move_over(&mut self, mark: &LogMark) -> Ending {
         let moved = self
             .sequence
-            .to_vm(self.run, self.devices, self.host, &mark)
+            .to_vm(self.run, self.devices, self.host, mark)
             .and_then(|()| self.confirm(Expected::Vm, Purpose::Result))
             // The GPU must never stay with the VM side unprotected.
             .and_then(|()| sleep::hold(self.run.system).map_err(Stop::Failed));
@@ -529,7 +557,7 @@ impl Job<'_, '_> {
         self.trace.rollback = Some(None);
         let recovered = self
             .sequence
-            .recover(self.run, self.devices, self.host, &mark)
+            .recover(self.run, self.devices, self.host, mark)
             .and_then(|()| self.confirm(Expected::Host, Purpose::Rollback));
         match recovered {
             Ok(()) => self.end(Position::Host, Outcome::RolledBack, vec![failure]),
@@ -622,7 +650,17 @@ impl Job<'_, '_> {
     fn end(&mut self, position: Position, outcome: Outcome, mut reasons: Vec<String>) -> Ending {
         match self.run.settle(position) {
             Err(e) => reasons.push(format!("The result could not be saved: {e}")),
-            Ok(()) if position == Position::Host => reasons.extend(self.allow_sleep()),
+            Ok(()) if position == Position::Host => {
+                reasons.extend(self.allow_sleep());
+                if !self.run.paused().is_empty() {
+                    reasons.extend(release::start_services(self.run));
+                    // Only forgets the services; the position is already saved.
+                    if let Err(e) = self.run.settle(position) {
+                        self.run
+                            .log(format!("Warning: the record is outdated: {e}"));
+                    }
+                }
+            }
             Ok(()) => {}
         }
         (outcome, reasons, None)
@@ -654,9 +692,11 @@ impl Job<'_, '_> {
 
 fn may_start(selection: &Selection, trial: bool) -> Result<(), String> {
     match selection.status {
-        Status::Verified => Ok(()),
-        // A supervised trial is also how changed software gets verified again.
-        Status::Unverified | Status::RevalidationRequired if trial => Ok(()),
+        _ if selection.permits(trial) => Ok(()),
+        Status::Experimental => Err(format!(
+            "{} To help testing it, at your own risk, add --trial.",
+            selection.reasons.join(" ")
+        )),
         _ => Err(selection.reasons.join(" ")),
     }
 }

@@ -1,7 +1,8 @@
 //! The running computer.
 //!
-//! Normal builds can only read and ask questions. Writing needs the
-//! `physical-switching` feature, which stays off until hardware tests are approved.
+//! [`LiveSystem::read_only`] can only read and ask questions. Only
+//! [`LiveSystem::physical`] can change devices; it is created for a switch the
+//! user or a calling program has just confirmed, and nowhere else.
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -29,6 +30,8 @@ const OUTPUT_LIMIT: Duration = Duration::from_secs(5);
 pub struct LiveSystem {
     root: SystemRoot,
     may_change: bool,
+    /// Programs from `start` that have not been ended.
+    running: Vec<std::process::Child>,
 }
 
 impl LiveSystem {
@@ -36,10 +39,10 @@ impl LiveSystem {
         Self {
             root: SystemRoot::live(),
             may_change: false,
+            running: Vec::new(),
         }
     }
 
-    #[cfg(feature = "physical-switching")]
     pub fn physical() -> Self {
         // Ctrl+C or a closed terminal must not stop a switch half-way.
         for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
@@ -49,6 +52,7 @@ impl LiveSystem {
         Self {
             root: SystemRoot::live(),
             may_change: true,
+            running: Vec::new(),
         }
     }
 }
@@ -58,7 +62,6 @@ impl System for LiveSystem {
         &self.root
     }
 
-    #[cfg(feature = "physical-switching")]
     fn write(&mut self, path: &str, value: &str, wait: Wait) -> Written {
         if !self.may_change {
             return Written::Failed("this is a read-only check".into());
@@ -66,13 +69,11 @@ impl System for LiveSystem {
         crate::shared::system::write_and_poll(&self.root.path(path), value, wait)
     }
 
-    #[cfg(not(feature = "physical-switching"))]
-    fn write(&mut self, _: &str, _: &str, _: Wait) -> Written {
-        Written::Failed("this build cannot change devices".into())
-    }
-
     fn run(&mut self, query: &Query) -> Result<Reply, String> {
-        if !self.may_change && !QUESTIONS.contains(&query.program.as_str()) {
+        // systemctl can also stop services, which is not a question.
+        let question = QUESTIONS.contains(&query.program.as_str())
+            && (query.program != "systemctl" || query.args.first().is_some_and(|a| a == "show"));
+        if !self.may_change && !question {
             return Err(format!(
                 "{} is not allowed in a read-only check",
                 query.program
@@ -81,12 +82,58 @@ impl System for LiveSystem {
         ask(query)
     }
 
+    fn start(&mut self, query: &Query) -> Result<u32, String> {
+        use std::os::unix::process::CommandExt;
+        if !self.may_change {
+            return Err("this is a read-only check".into());
+        }
+        let mut command = prepare(query);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        // This process ignores the signals that `end` relies on, and a program
+        // inherits that.
+        // SAFETY: signal() is allowed between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| format!("{} could not start: {e}", query.program))?;
+        let id = child.id();
+        self.running.push(child);
+        Ok(id)
+    }
+
+    fn end(&mut self, id: u32) {
+        let Some(index) = self.running.iter().position(|c| c.id() == id) else {
+            return;
+        };
+        let mut child = self.running.swap_remove(index);
+        if let Ok(None) = child.try_wait() {
+            // SAFETY: the child has not been waited for, so its PID is still its own.
+            unsafe { libc::kill(id as libc::pid_t, libc::SIGTERM) };
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn pause(&mut self, time: Duration) {
         std::thread::sleep(time);
     }
 }
 
-fn ask(query: &Query) -> Result<Reply, String> {
+/// The program of a query, as the person it names.
+fn prepare(query: &Query) -> Command {
     let mut command = match &query.user {
         Some(user) if own_uid() != Some(user.uid) => {
             let mut c = Command::new("sudo");
@@ -101,10 +148,13 @@ fn ask(query: &Query) -> Result<Reply, String> {
             c
         }
     };
-    let mut child = command
-        .args(&query.args)
-        // Output is parsed, so it must not be translated.
-        .env("LC_ALL", "C.UTF-8")
+    // Output is parsed, so it must not be translated.
+    command.args(&query.args).env("LC_ALL", "C.UTF-8");
+    command
+}
+
+fn ask(query: &Query) -> Result<Reply, String> {
+    let mut child = prepare(query)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -160,7 +210,7 @@ fn own_uid() -> Option<u32> {
     std::fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
-#[cfg(all(test, not(feature = "physical-switching")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -173,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_build_cannot_change_anything() {
+    fn a_read_only_system_cannot_change_anything() {
         let mut system = LiveSystem::read_only();
         let wait = Wait {
             every: Duration::ZERO,
@@ -186,5 +236,22 @@ mod tests {
         for program in ["modprobe", "nvidia-smi", "nvidia-modprobe", "sh"] {
             assert!(system.run(&Query::new(program, &["--version"])).is_err());
         }
+        let stop = Query::new("systemctl", &["stop", "dynamicgpu-must-not-exist.service"]);
+        assert!(system.run(&stop).is_err() && system.start(&stop).is_err());
+    }
+
+    #[test]
+    fn a_started_program_ends_when_asked_although_signals_are_ignored() {
+        let mut system = LiveSystem::physical();
+        let id = system
+            .start(&Query::new("timeout", &["30", "sleep", "30"]))
+            .unwrap();
+        let alive = |id| std::path::Path::new(&format!("/proc/{id}")).exists();
+        assert!(alive(id));
+        let start = Instant::now();
+        system.end(id);
+        assert!(!alive(id) && start.elapsed() < Duration::from_secs(2));
+        // Unknown programs are left alone.
+        system.end(1);
     }
 }

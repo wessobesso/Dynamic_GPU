@@ -1,7 +1,8 @@
 //! Work out which platform, host and switching implementations apply.
 //!
 //! The three are matched independently. Matching names the right one; it does
-//! not make it usable. Switching is allowed only for `Status::Verified`.
+//! not make it usable. What has never moved a real GPU is `Status::Experimental`
+//! and needs a deliberate trial; see [`Selection::permits`].
 
 use std::collections::BTreeMap;
 
@@ -25,7 +26,8 @@ pub struct Implementation {
     pub vendor: Vendor,
     /// May run on real hardware in this build.
     pub available: bool,
-    /// The code exists, but has passed simulated tests only.
+    /// The code exists, but has passed simulated tests only: it has never run
+    /// on real hardware.
     pub simulated: bool,
     pub roadmap_step: u8,
 }
@@ -66,21 +68,25 @@ pub struct Registry {
 impl Registry {
     /// What this build actually contains.
     pub fn current() -> Self {
-        let simulated = |part, vendor, roadmap_step| Implementation {
+        let part = |part, vendor, roadmap_step, simulated| Implementation {
             part,
             vendor,
-            available: cfg!(feature = "physical-switching"),
-            simulated: true,
+            available: true,
+            simulated,
             roadmap_step,
         };
+        // "Tested" means a completed round trip on a real computer, as recorded
+        // in docs/VERIFICATION.md. Change it only together with that record.
+        let tested = |p, vendor, step| part(p, vendor, step, false);
+        let simulated = |p, vendor, step| part(p, vendor, step, true);
         Self {
             implementations: vec![
-                simulated(Part::Platform, Vendor::Intel, 2),
+                tested(Part::Platform, Vendor::Intel, 2),
                 simulated(Part::Platform, Vendor::Amd, 3),
-                simulated(Part::Host, Vendor::Intel, 2),
+                tested(Part::Host, Vendor::Intel, 2),
                 simulated(Part::Host, Vendor::Amd, 3),
                 simulated(Part::Host, Vendor::Nvidia, 6),
-                simulated(Part::Switching, Vendor::Nvidia, 2),
+                tested(Part::Switching, Vendor::Nvidia, 2),
                 simulated(Part::Switching, Vendor::Amd, 4),
                 simulated(Part::Switching, Vendor::Intel, 5),
             ],
@@ -138,6 +144,12 @@ impl Registry {
         }
     }
 
+    /// Whether moving this vendor's GPUs has never been tried on real hardware.
+    pub fn is_experimental(&self, primary: Vendor) -> bool {
+        self.find(Part::Switching, primary)
+            .is_none_or(|i| i.simulated)
+    }
+
     fn find(&self, part: Part, vendor: Vendor) -> Option<&Implementation> {
         self.implementations
             .iter()
@@ -175,9 +187,11 @@ pub enum Status {
     /// Something on this computer must be changed first.
     ActionNeeded,
     RolesUnconfirmed,
+    /// The code to move this vendor's GPUs has never run on real hardware.
+    Experimental,
     /// Verified before, but the kernel, a driver or firmware has changed since.
     RevalidationRequired,
-    /// Implemented, but never verified on this hardware.
+    /// The code works on real hardware, but this combination is not verified.
     Unverified,
     Verified,
 }
@@ -215,9 +229,14 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// The only gate a switch may rely on.
-    pub fn switching_allowed(&self) -> bool {
-        self.status == Status::Verified
+    /// The only gate a switch may rely on. `trial` is the explicit wish to test
+    /// code that has never moved a real GPU; it opens nothing else.
+    pub fn permits(&self, trial: bool) -> bool {
+        match self.status {
+            Status::Verified | Status::Unverified | Status::RevalidationRequired => true,
+            Status::Experimental => trial,
+            _ => false,
+        }
     }
 }
 
@@ -306,14 +325,14 @@ pub fn select(inventory: &Inventory, saved: Option<&SavedRoles>, registry: &Regi
                     changes = scripts.unwrap_or_default();
                     found.add(
                         Status::Unverified,
-                        "The Rust implementation has not been verified on this hardware combination.",
+                        "This exact combination of hardware and software has not been fully verified with DynamicGPU.",
                     );
                 }
             }
         }
     }
 
-    // Simulated data can exercise the logic but can never permit a switch.
+    // Simulated data must never look verified.
     if !inventory.physical {
         found.add(
             Status::Unverified,
@@ -379,16 +398,23 @@ fn match_part(registry: &Registry, part: Part, vendor: Vendor, found: &mut Findi
             Status::Unsupported,
             format!("There is no {name} implementation for this vendor ({vendor})."),
         ),
-        Some(i) if !i.available && i.simulated => found.add(
-            Status::NotImplemented,
-            format!("The {vendor} {name} implementation has passed simulated tests only, so it is switched off."),
-        ),
         Some(i) if !i.available => found.add(
             Status::NotImplemented,
             format!(
                 "The {vendor} {name} implementation is not written yet (roadmap step {}).",
                 i.roadmap_step
             ),
+        ),
+        Some(i) if i.simulated && part == Part::Switching => found.add(
+            Status::Experimental,
+            format!("Moving {vendor} GPUs is not supported yet. The code for it has only run in simulation, never on real hardware."),
+        ),
+        Some(i) if i.simulated => found.add(
+            Status::Unverified,
+            format!("DynamicGPU has never been tested on a computer with this {} vendor ({vendor}).", match part {
+                Part::Platform => "CPU",
+                _ => "host GPU",
+            }),
         ),
         Some(_) => {}
     }
@@ -409,7 +435,7 @@ pub(crate) fn iommu_advice(cpu: Vendor) -> String {
         Vendor::Amd => "Enable IOMMU (AMD-Vi) in the system firmware.",
         _ => "Enable the IOMMU in the system firmware.",
     };
-    format!("The IOMMU is not active, so no device can be isolated. {fix}")
+    format!("The IOMMU is not active, so no device can be isolated. {fix} This command restarts into the firmware settings on most computers: systemctl reboot --firmware-setup. Afterwards, start DynamicGPU again.")
 }
 
 fn check_gpus(roles: Roles<'_>, found: &mut Findings) {
