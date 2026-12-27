@@ -141,6 +141,16 @@ impl Helper for LiveHelper<'_> {
     fn restart_service(&mut self, unit: &str) -> Result<(), String> {
         quietly("systemctl", &["restart", unit])
     }
+
+    /// The desktop keeps running: systemd only reads its settings again.
+    fn reach_programs(&mut self, account: &Account, primary: &Gpu) -> Result<(), String> {
+        if let Some(node) = &primary.display.render_node {
+            let args = ["trigger", "--action=change", "--settle", node];
+            quietly("udevadm", &args)?;
+        }
+        let machine = format!("--machine={}@.host", account.name);
+        quietly("systemctl", &["--user", &machine, "daemon-reload"])
+    }
 }
 
 fn quietly(program: &str, args: &[&str]) -> Result<(), String> {
@@ -198,6 +208,12 @@ fn remove(root: &SystemRoot, state_dir: &Path) -> Result<()> {
         bail!("Return the GPU to Linux first. See: dynamicgpu status");
     }
     let removed = setup::remove(root, state_dir)?;
+    // So that systemd forgets the settings for programs now. Without a running
+    // session there is nothing to forget.
+    if let Some(account) = account(root) {
+        let machine = format!("--machine={}@.host", account.name);
+        let _ = quietly("systemctl", &["--user", &machine, "daemon-reload"]);
+    }
     for path in &removed.files {
         println!("Deleted {path}");
     }

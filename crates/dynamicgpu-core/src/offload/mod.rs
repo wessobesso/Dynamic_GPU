@@ -5,11 +5,13 @@
 //! how one program can use it: the desktop's limits on programs are lifted, the
 //! vendor's settings are added, and the program is marked so that a switch to
 //! the VM waits for it ([`crate::shared::programs`]). KWin's own settings are
-//! left alone, and nothing outside that one program changes.
+//! left alone, and nothing outside that one program changes. [`apps`] does the
+//! same for every program opened from the desktop.
 //!
 //! One module per primary GPU vendor. A vendor without one is refused: its
 //! settings are only added once they have been tried on real hardware.
 
+pub mod apps;
 pub mod nvidia;
 
 use std::path::Path;
@@ -29,6 +31,11 @@ pub struct Offload {
     pub drivers: &'static [&'static str],
     /// Settings that send the program's rendering to the GPU.
     pub set: &'static [(&'static str, &'static str)],
+    /// The same names, with values that keep a program on the host GPU.
+    pub unset: &'static [(&'static str, &'static str)],
+    /// The driver's files for EGL and Vulkan.
+    pub egl: &'static str,
+    pub vulkan: &'static str,
     /// Inherited settings that would undo them, beyond [`DESKTOP_LIMITS`].
     pub remove: &'static [&'static str],
 }

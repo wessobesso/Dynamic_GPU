@@ -1,0 +1,14 @@
+# Tells programs whether the primary GPU is there.
+# Written by "dynamicgpu setup install"; removed by "dynamicgpu setup remove".
+#
+# Linux adds the GPU's render device when its driver starts, at boot and after a VM,
+# and removes it when the GPU leaves. The link always follows that, whoever moved it.
+
+SUBSYSTEM!="drm", GOTO="dynamicgpu_apps_end"
+KERNEL!="renderD[0-9]*", GOTO="dynamicgpu_apps_end"
+DEVPATH!="*/@PRIMARY_BDF@/drm/*", GOTO="dynamicgpu_apps_end"
+
+ACTION=="remove", RUN+="/usr/bin/ln -sfn @HOST_ENV@ @LINK@", GOTO="dynamicgpu_apps_end"
+DRIVERS=="@DRIVER@", RUN+="/usr/bin/mkdir -p /run/dynamicgpu", RUN+="/usr/bin/ln -sfn @PRIMARY_ENV@ @LINK@"
+
+LABEL="dynamicgpu_apps_end"

@@ -19,6 +19,14 @@ pub const NVIDIA: Offload = Offload {
         // program that takes the first device gets the NVIDIA GPU.
         ("__VK_LAYER_NV_optimus", "NVIDIA_only"),
     ],
+    unset: &[
+        ("__NV_PRIME_RENDER_OFFLOAD", "0"),
+        // Without the GPU, NVIDIA's GLX library fails instead of making way.
+        ("__GLX_VENDOR_LIBRARY_NAME", "mesa"),
+        ("__VK_LAYER_NV_optimus", ""),
+    ],
+    egl: "/usr/share/glvnd/egl_vendor.d/10_nvidia.json",
+    vulkan: "/usr/share/vulkan/icd.d/nvidia_icd.json",
     // Would switch VK_LAYER_NV_optimus off again.
     remove: &["DISABLE_LAYER_NV_OPTIMUS_1"],
 };

@@ -2,8 +2,8 @@
 # Afterwards, open DynamicGPU in the application menu, or run: dynamicgpu
 
 pkgname=dynamicgpu
-pkgver=0.1.0
-pkgrel=4
+pkgver=0.2.0
+pkgrel=1
 pkgdesc='Move a discrete GPU between Linux and a virtual machine without a restart'
 arch=('x86_64')
 url='https://github.com/wessobesso/Dynamic_GPU'

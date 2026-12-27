@@ -46,6 +46,9 @@ impl Helper for Live<'_> {
     fn restart_service(&mut self, unit: &str) -> Result<(), String> {
         self.helper().restart_service(unit)
     }
+    fn reach_programs(&mut self, account: &Account, primary: &Gpu) -> Result<(), String> {
+        self.helper().reach_programs(account, primary)
+    }
 }
 
 impl Backend for Live<'_> {

@@ -39,6 +39,13 @@ impl Helper for Test<'_> {
     fn restart_service(&mut self, unit: &str) -> Result<(), String> {
         panic!("{unit} is not DynamicGPU's to restart here")
     }
+    fn reach_programs(
+        &mut self,
+        _: &dynamicgpu_core::setup::Account,
+        _: &dynamicgpu_core::hardware::Gpu,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Backend for Test<'_> {

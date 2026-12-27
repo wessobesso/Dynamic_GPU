@@ -17,6 +17,7 @@ use crate::discovery::SystemRoot;
 use crate::error::Error;
 use crate::hardware::{self, Vendor};
 use crate::host::{amd::AMD, intel::INTEL, nvidia::NVIDIA, plasma::PlasmaHost, HostGpu};
+use crate::offload::apps;
 use crate::platform;
 use crate::roles::{RoleStore, Roles};
 use crate::selection::{select, Part, Registry, Selection, Status};
@@ -358,7 +359,15 @@ fn attempt(
     let ending = match (request.direction, request.check_only) {
         (Direction::ToVm, true) => job.only_check(Direction::ToVm),
         (Direction::ToHost, true) => job.only_check(Direction::ToHost),
-        (Direction::ToVm, false) => job.hand_over(),
+        (Direction::ToVm, false) => {
+            let held = apps::hold_back(&root);
+            let ending = job.hand_over();
+            // Otherwise the GPU has left, or its state is not certain.
+            if matches!(ending.0, Outcome::Refused | Outcome::RolledBack) {
+                programs_again(job.run, &root, held);
+            }
+            ending
+        }
         (Direction::ToHost, false) => job.take_back(),
     };
     run.log(format!("Result: {:?}", ending.0));
@@ -687,6 +696,20 @@ impl Job<'_, '_> {
                 "Sleep is still blocked: {e}. Run: sudo dynamicgpu sleep allow"
             )),
         }
+    }
+}
+
+/// Only a convenience, so a failure is worth a line in the log and no more.
+fn programs_again(run: &mut Run<'_>, root: &SystemRoot, held: std::io::Result<bool>) {
+    let result = match held {
+        Ok(true) => apps::resume(root),
+        Ok(false) => Ok(()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        run.log(format!(
+            "Warning: the settings for programs could not be changed: {e}"
+        ));
     }
 }
 

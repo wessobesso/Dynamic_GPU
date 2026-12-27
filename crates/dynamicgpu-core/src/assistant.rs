@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::discovery::SystemRoot;
 use crate::hardware::{discover, Gpu};
+use crate::offload::apps;
 use crate::roles::RoleStore;
 use crate::selection::Registry;
 use crate::setup::{self, Account, Level, Pending, Renewal};
@@ -21,6 +22,8 @@ pub trait Helper {
     /// Apply the new udev rule to the host GPU, without a restart.
     fn name_host_gpu(&mut self, host: &Gpu) -> Result<(), String>;
     fn restart_service(&mut self, unit: &str) -> Result<(), String>;
+    /// Make new settings for programs count from the next program on.
+    fn reach_programs(&mut self, account: &Account, primary: &Gpu) -> Result<(), String>;
 }
 
 /// How the last part of the first launch ended.
@@ -71,10 +74,11 @@ impl<H: Helper + ?Sized> Assistant<'_, H> {
         if Registry::current().is_experimental(roles.primary.vendor) {
             return false;
         }
-        matches!(
+        let wanted = matches!(
             setup::pending(self.root, roles, &account, self.state_dir),
             Pending::Install(_) | Pending::Update(_)
-        ) || setup::libvirt_unaware(self.root).is_some()
+        ) && !setup::lacks_only_programs(self.root, roles, &account, self.state_dir);
+        wanted || setup::libvirt_unaware(self.root).is_some()
     }
 
     /// Whether everything DynamicGPU could do here is done.
@@ -106,6 +110,18 @@ impl<H: Helper + ?Sized> Assistant<'_, H> {
                     _ => unreachable!("matched above"),
                 };
                 match update {
+                    true if setup::lacks_only_programs(
+                        self.root,
+                        roles,
+                        &account,
+                        self.state_dir,
+                    ) =>
+                    {
+                        writeln!(
+                            self.out,
+                            "Switching is set up. DynamicGPU can also let the programs you open use the primary\nGPU while Linux has it. The desktop stays on the host GPU. Programs that use the GPU\nhave to be closed before a switch."
+                        )?
+                    }
                     true => writeln!(
                         self.out,
                         "DynamicGPU's settings are out of date or incomplete. It can replace its own files.\nFiles you have edited, and files from elsewhere, are never touched."
@@ -140,6 +156,12 @@ impl<H: Helper + ?Sized> Assistant<'_, H> {
                             self.out,
                             "The new name of the host GPU could not be applied right away: {why}"
                         )?;
+                    }
+                }
+                if files.iter().any(|f| f.path == apps::RULE_PATH) {
+                    match self.helper.reach_programs(&account, roles.primary) {
+                        Ok(()) => writeln!(self.out, "Programs you open from now on use the primary GPU while Linux has it. Programs\nthat are open already do not change.")?,
+                        Err(why) => writeln!(self.out, "Programs use the primary GPU only after a restart: {why}")?,
                     }
                 }
             }
@@ -234,6 +256,15 @@ impl<H: Helper + ?Sized> Assistant<'_, H> {
 }
 
 fn purpose(f: &setup::OwnFile) -> &'static str {
+    if f.path.ends_with(apps::UNIT_NAME) {
+        return "lets programs use the primary GPU while Linux has it";
+    }
+    if f.path == apps::RULE_PATH {
+        return "tells programs when the primary GPU leaves and returns";
+    }
+    if f.path.ends_with(".env") {
+        return "graphics settings for programs";
+    }
     match (f.owner.is_some(), f.program) {
         (true, _) => "starts the desktop on the host GPU only",
         (_, true) => "makes libvirt refuse a VM whose GPU has not been moved",

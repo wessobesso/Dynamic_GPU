@@ -7,6 +7,17 @@ DynamicGPU has two version numbers:
 
 What has been proven on real hardware is in the [verification record](docs/VERIFICATION.md).
 
+## 0.2.0 (2026-12-27)
+
+- Programs opened from the desktop use an NVIDIA primary GPU by themselves while Linux has it, and the host GPU while it is away. The desktop stays on the host GPU. See [OFFLOAD](docs/OFFLOAD.md#automatically).
+- An upgrade does not switch this on. Choice 3 in the menu or `sudo dynamicgpu setup install` does.
+- Programs started at login, DynamicGPU, Veyron and Brave stay on the host GPU.
+- Programs that use the primary GPU have to be closed before a switch to the VM. There are more of them now.
+- From the start of a switch to the VM, newly opened programs use the host GPU. Apart from that, switching is the same as in 0.1.0.
+- `packaging/source-tarball.sh` packs the source release, always with the same checksum for the same files.
+
+Not tested on real hardware yet: a switch with this version, and the installed settings for programs. See the [verification record](docs/VERIFICATION.md#automatically).
+
 ## 0.1.0 (2026-12-24)
 
 The first version in which the normal package moves a GPU. It is an early release: only NVIDIA cards can be moved, and only one laptop has been tested.

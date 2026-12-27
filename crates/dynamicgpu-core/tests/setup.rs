@@ -835,6 +835,11 @@ impl Helper for Pretend<'_> {
         process(self.pc, 900, "libvirtd", 0, 100_500, "");
         Ok(())
     }
+    fn reach_programs(&mut self, account: &Account, primary: &Gpu) -> Result<(), String> {
+        self.restarted
+            .push(format!("{} {}", account.name, primary.address()));
+        Ok(())
+    }
 }
 
 fn pretend(pc: &Pc) -> Pretend<'_> {
@@ -1033,6 +1038,9 @@ fn a_restart_is_explained_and_other_problems_come_first() {
         fn restart_service(&mut self, _: &str) -> Result<(), String> {
             unreachable!()
         }
+        fn reach_programs(&mut self, _: &Account, _: &Gpu) -> Result<(), String> {
+            unreachable!()
+        }
     }
     let run = |input: &str| {
         let mut out = Vec::new();
@@ -1115,4 +1123,95 @@ fn unsupported_vendors_are_not_set_up_by_themselves() {
     confirm_roles(&nvidia);
     let text = say(&nvidia);
     assert!(text.starts_with("Supported, but not verified"), "{text}");
+}
+
+// ---------------------------------------------------------------- programs
+
+const APPS: &str = "/etc/dynamicgpu";
+const APPS_RULE: &str = "/etc/udev/rules.d/99-dynamicgpu-apps.rules";
+const APPS_UNIT: &str = "/home/tester/.config/systemd/user/app-.service.d/50-dynamicgpu-apps.conf";
+const APPS_LINK: &str = "/run/dynamicgpu/apps.env";
+
+fn with_nvidia_files() -> Machine {
+    machine().with(|m| {
+        m.file("/usr/share/glvnd/egl_vendor.d/10_nvidia.json", "");
+        m.file("/usr/share/vulkan/icd.d/nvidia_icd.json", "");
+    })
+}
+
+#[test]
+fn programs_get_the_primary_gpu_and_the_desktop_does_not() {
+    let pc = pc(with_nvidia_files());
+    let written = pc.install().unwrap();
+    assert_eq!(written[..3], [RULE, SESSION, APPS_UNIT]);
+    assert_eq!(written.last().unwrap(), APPS_RULE);
+
+    // The desktop's own settings are as strict as before.
+    let session = pc.text(SESSION).unwrap();
+    assert!(!session.contains("nvidia") && session.contains("KWIN_DRM_DEVICES"));
+
+    let primary = pc.text(&format!("{APPS}/primary.env")).unwrap();
+    assert!(primary.contains("10_nvidia.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json"));
+    assert!(primary.contains("nvidia_icd.json:/usr/share/vulkan/icd.d/intel_icd.json"));
+    assert!(primary.contains("__GLX_VENDOR_LIBRARY_NAME=nvidia"));
+    let host = pc.text(&format!("{APPS}/host.env")).unwrap();
+    assert!(!host.contains("nvidia") && host.contains("__GLX_VENDOR_LIBRARY_NAME=mesa"));
+    // Login programs and the switch's own windows must not block a switch.
+    for name in [
+        "autostart",
+        "app/dynamicgpu",
+        "app/io.github.wessobesso.Veyron",
+        "app/brave-browser",
+    ] {
+        assert_eq!(pc.text(&format!("{APPS}/{name}.env")).unwrap(), host);
+    }
+    assert!(pc.text(APPS_RULE).unwrap().contains("/0000:01:00.0/drm/"));
+
+    let own = fs::metadata("/proc/self").unwrap();
+    let unit = fs::metadata(pc.root.path(APPS_UNIT)).unwrap();
+    assert_eq!(unit.uid(), own.uid());
+
+    put(&pc, APPS_LINK, "");
+    setup::remove(&pc.root, &pc.state).unwrap();
+    assert!(!pc.root.path(APPS_LINK).exists());
+    for path in [APPS, APPS_RULE, "/home/tester/.config/systemd"] {
+        assert!(!pc.root.path(path).exists(), "{path}");
+    }
+}
+
+#[test]
+fn the_check_says_which_gpu_programs_get() {
+    let pc = pc(with_nvidia_files());
+    pc.install().unwrap();
+    let says = |text: &str| pc.check().iter().any(|i| i.text.contains(text));
+    assert!(says("after the next restart"));
+    let link = pc.root.path(APPS_LINK);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(format!("{APPS}/primary.env"), &link).unwrap();
+    assert!(says("use the primary GPU."));
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(format!("{APPS}/host.env"), &link).unwrap();
+    assert!(says("use the host GPU until"));
+}
+
+#[test]
+fn an_older_installation_is_offered_the_settings_for_programs() {
+    let pc = pc(machine());
+    pc.install().unwrap();
+    put(&pc, "/usr/share/glvnd/egl_vendor.d/10_nvidia.json", "");
+    put(&pc, "/usr/share/vulkan/icd.d/nvidia_icd.json", "");
+    let inventory = discover(&pc.root).unwrap();
+    RoleStore::new(&pc.state)
+        .save(&SavedRoles::confirmed(roles(&inventory), "now".into()))
+        .unwrap();
+    let mut helper = pretend(&pc);
+    // Never by itself, only to somebody who asks for the setup.
+    assert_eq!(guide(&mut helper, "yes\n", true).1, "");
+    assert!(pc.text(APPS_UNIT).is_none());
+    let (_, out) = guide(&mut helper, "no\n", false);
+    assert!(out.contains("Switching is set up.") && pc.text(APPS_UNIT).is_none());
+    let (_, out) = guide(&mut helper, "yes\n", false);
+    assert!(out.contains("Programs you open from now on"), "{out}");
+    assert_eq!(helper.restarted, ["tester 0000:01:00.0"]);
+    assert!(pc.text(APPS_UNIT).is_some());
 }

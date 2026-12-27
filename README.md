@@ -49,6 +49,10 @@ You can stop at any time and continue later. DynamicGPU never overwrites your ow
 
 The computer does not sleep while the GPU is away. If a check fails, nothing is changed and the reason is shown.
 
+## Programs on the primary GPU
+
+While Linux has an NVIDIA card, the programs you open can use it by themselves, with the desktop still on the other GPU. The settings for this are part of step 4. See [programs on the primary GPU](docs/OFFLOAD.md) for how it works, what is left out, and how to switch it off.
+
 ## What works
 
 | GPU to move | Status |
@@ -63,6 +67,7 @@ The computer does not sleep while the GPU is away. If a check fails, nothing is 
 | Desktop settings and sleep protection | Yes, on that laptop |
 | A virtual machine using the GPU after a switch by this program | **Not yet.** It worked with the older scripts this program is based on |
 | Many switches in a row, and recovery from a failed switch | Not yet, only in simulation |
+| Programs using the GPU by themselves | The settings, yes, but not yet together with a switch |
 | Other NVIDIA cards, desktop computers, AMD processors or AMD graphics for the desktop | Not yet, only in simulation |
 
 DynamicGPU says so when your computer differs from the tested one. The details are in the [verification record](docs/VERIFICATION.md). Planned next: a complete test with a virtual machine, then AMD and Intel cards.
@@ -90,7 +95,7 @@ To uninstall: `sudo pacman -R dynamicgpu`. This removes only what DynamicGPU add
 | --- | --- |
 | [INSTALL](docs/INSTALL.md) | Requirements, setup, what is left to you, virtual machines, upgrades, removal |
 | [USAGE](docs/USAGE.md) | Commands, refusals, troubleshooting, safety |
-| [OFFLOAD](docs/OFFLOAD.md) | Starting one program on the primary GPU: `dynamicgpu run` |
+| [OFFLOAD](docs/OFFLOAD.md) | Programs on the primary GPU: automatically, or one by hand with `dynamicgpu run` |
 | [INTEGRATION](docs/INTEGRATION.md) | Switching from another application: `--json --authorize`, response, exit codes |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Design, safety rules and roadmap |
 | [COMPATIBILITY](docs/COMPATIBILITY.md) | Hardware combinations and physical tests |

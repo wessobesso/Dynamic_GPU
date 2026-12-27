@@ -102,14 +102,15 @@ The same steps as single commands, for scripts and troubleshooting: `dynamicgpu 
 | `/etc/udev/rules.d/99-dynamicgpu-host-gpu.rules` | Gives the host GPU the fixed names `/dev/dri/host-card` and `/dev/dri/host-render` |
 | `~/.config/plasma-workspace/env/50-dynamicgpu-host-gpu.sh` | Starts the desktop on that GPU only |
 | `/etc/libvirt/hooks/qemu.d/50-dynamicgpu` | Refuses to start a VM whose GPU has not been moved. Added only if libvirt is installed |
+| `50-dynamicgpu-apps.conf`, `99-dynamicgpu-apps.rules` and `/etc/dynamicgpu/` | Let programs use an NVIDIA primary GPU while Linux has it. See [OFFLOAD.md](OFFLOAD.md#automatically) |
 
 If the names are missing, the second file does nothing, so the desktop still starts. If a GPU moves to another slot, confirm the roles again; the menu then offers to update the files.
 
-The installer never replaces a file it did not write, or one of its own that you have edited. If something else already chooses the desktop's GPU, it adds only the libvirt file. That is the case on the reference laptop, which was set up from `host/r0/`.
+The installer never replaces a file it did not write, or one of its own that you have edited. If something else already chooses the desktop's GPU, it adds only the libvirt file.
 
 ### Programs on the primary GPU
 
-Programs started from the desktop now use the host GPU. While Linux has an NVIDIA primary GPU, one program can be started on it:
+Programs opened from the desktop use an NVIDIA primary GPU while Linux has it, and the host GPU otherwise. Close them before a switch to the VM. One program can also be started on it by hand:
 
 ```bash
 dynamicgpu run -- program [arguments]
@@ -192,7 +193,7 @@ To change an existing VM, shut it down and run `sudo virsh edit <name>`. Dynamic
 
 ## Upgrade
 
-Installing a newer package keeps the GPU roles, the settings and the logs. If a new version needs different settings, the menu offers to replace DynamicGPU's own files. Files you have edited are left alone and named.
+Installing a newer package keeps the GPU roles, the settings and the logs. If a new version needs different settings, the menu offers to replace DynamicGPU's own files. Files you have edited are left alone and named. Settings that only add something, such as [programs on the primary GPU](OFFLOAD.md#automatically), are not offered by themselves; choice 3 in the menu or `sudo dynamicgpu setup install` adds them.
 
 ## Uninstall
 
@@ -202,6 +203,7 @@ sudo pacman -R dynamicgpu
 
 This also deletes the files DynamicGPU added, except those you have edited, which it names. The desktop uses all GPUs again after the next restart. It is the same as `sudo dynamicgpu setup remove`, which works without uninstalling.
 
+- Programs that are open keep their settings until they are closed. Files you added yourself in `/etc/dynamicgpu/app/` or `~/.config/systemd/user/` are kept; without DynamicGPU they do nothing.
 - Return the GPU to Linux first. While a VM side has it, pacman stops before removing anything.
 - The GPU roles and logs stay in `/var/lib/dynamicgpu`. To delete them too: `sudo rm -r /var/lib/dynamicgpu`
 - After this, nothing checks a VM before it starts. Remove the GPU from your VMs or keep to the order above.

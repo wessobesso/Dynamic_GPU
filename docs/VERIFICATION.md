@@ -57,6 +57,24 @@ Also confirmed on the same machine:
 
 **Not verified on hardware:** that a real `switch-to-vm` is refused while a started program runs. That needs root. It has passed simulated tests only (`crates/dynamicgpu-core/tests/offload.rs`). AMD and Intel primary GPUs are refused by `run`.
 
+### Automatically
+
+Tried on the reference laptop on 2026-12-27, with the generated files in a temporary place and the link changed by hand. Programs were started through KDE's launcher unless noted.
+
+| Program | Result |
+| --- | --- |
+| `glxinfo`, `eglinfo`, `vulkaninfo`; from the menu and in a new Konsole window | NVIDIA for all three |
+| FurMark, vkcube, Firefox (WebGL) | NVIDIA, with 99 %, 15 % and 44 % `sm` in `pmon` |
+| Brave (WebGL) | Intel on Wayland; NVIDIA at 34 % with `--ozone-platform=x11` |
+| Veyron, a unit named `@autostart`, a program kept on the host GPU | Intel. Veyron had no NVIDIA device open |
+| The same tools with the link on `host.env` and the NVIDIA devices hidden | Intel for all three, no errors |
+| KWin, Xwayland, plasmashell | Intel throughout |
+| The udev rule, with `udevadm test` | Matches only the NVIDIA render device, for both add and remove |
+
+The rules were also tried in a separate virtual machine without a GPU, with systemd 262 and its own user session, by looking at the environment that units receive: with the GPU on either side, Brave kept on the host GPU and the [opt-in for it](OFFLOAD.md#brave-on-the-primary-gpu), an exception of one's own, [switching it off](OFFLOAD.md#switching-it-off), and removed files. Units named `plasma-*` never received anything.
+
+**Not verified on hardware:** the files as installed by `setup install`, a real switch with them, and 32-bit programs and games started by Steam.
+
 ## After the change to CachyOS
 
 On 2026-12-23 the reference laptop ran CachyOS, kernel `7.4.0-2-cachyos`, KWin 6.8.4, WirePlumber 0.5.21 and PipeWire 1.6.12. DynamicGPU's desktop files were not installed there.

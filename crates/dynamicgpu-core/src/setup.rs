@@ -15,6 +15,7 @@ use crate::discovery::{sysfs, SystemRoot};
 use crate::error::{Error, Result};
 use crate::hardware::{Holder, Inventory, Vendor};
 use crate::host::plasma::{find_process, setting_of};
+use crate::offload::apps;
 use crate::requirements::{present, requirements, Need, VMS};
 use crate::roles::Roles;
 use crate::selection::iommu_advice;
@@ -387,6 +388,16 @@ pub fn check(
             format!("The desktop is not tied to the host GPU yet. {FIX}"),
         );
     }
+    let programs = app_files(root, roles, account);
+    if exact && !programs.is_empty() {
+        let installed = programs.iter().all(|f| state(f).as_ref() == Some(&f.text));
+        match (installed, apps::on_primary(root)) {
+            (false, _) => items.add(Note, format!("Programs stay on the host GPU unless they are started with dynamicgpu run. {FIX}")),
+            (true, Some(true)) => items.add(Ok, "Programs opened from the desktop use the primary GPU.".into()),
+            (true, Some(false)) => items.add(Ok, "Programs opened from the desktop use the host GPU until the primary GPU is back.".into()),
+            (true, None) => items.add(Note, "Programs opened from the desktop will use the primary GPU after the next restart.".into()),
+        }
+    }
     // Without its Vulkan driver, Vulkan programs would pick the primary GPU.
     let (_, _, icd, package) = graphics(roles.host.vendor);
     if icd_file(root, icd).is_none() {
@@ -532,6 +543,26 @@ pub fn pending(
     }
 }
 
+/// The setup is complete except for the settings for programs, as after an upgrade
+/// from a version without them. Switching works without them, so they are offered
+/// only to somebody who asks for the setup.
+pub fn lacks_only_programs(
+    root: &SystemRoot,
+    roles: Roles<'_>,
+    account: &Account,
+    state_dir: &Path,
+) -> bool {
+    let (Ok(Some(old)), Ok(new)) = (load_manifest(state_dir), plan(root, roles, account)) else {
+        return false;
+    };
+    let (programs, rest): (Vec<_>, Vec<_>) = new.iter().partition(|f| apps::is_ours(&f.path));
+    !programs.is_empty()
+        && rest.len() == old.files.len()
+        && rest
+            .iter()
+            .all(|f| old.files.contains(f) && unedited(root, f))
+}
+
 /// Still exactly what DynamicGPU wrote, and not a link to something else.
 fn unedited(root: &SystemRoot, f: &OwnFile) -> bool {
     let path = root.path(&f.path);
@@ -612,7 +643,11 @@ fn other_desktop_settings(root: &SystemRoot, account: &Account) -> Vec<String> {
 pub fn plan(root: &SystemRoot, roles: Roles<'_>, account: &Account) -> Result<Vec<OwnFile>> {
     // Two scripts choosing the desktop's GPU would conflict.
     let mut files = match other_desktop_settings(root, account).is_empty() {
-        true => desktop_files(root, roles, account)?,
+        true => {
+            let mut files = desktop_files(root, roles, account)?;
+            files.extend(app_files(root, roles, account));
+            files
+        }
         false => Vec::new(),
     };
     files.extend(guard_file(root));
@@ -673,6 +708,25 @@ fn desktop_files(root: &SystemRoot, roles: Roles<'_>, account: &Account) -> Resu
             program: false,
         },
     ])
+}
+
+/// So that programs use the primary GPU while Linux has it.
+fn app_files(root: &SystemRoot, roles: Roles<'_>, account: &Account) -> Vec<OwnFile> {
+    let (egl, _, vulkan, _) = graphics(roles.host.vendor);
+    let egl = format!("/usr/share/glvnd/egl_vendor.d/{egl}");
+    let icd = icd_file(root, vulkan);
+    apps::files(root, roles, &egl, icd.as_deref())
+        .into_iter()
+        .map(|f| OwnFile {
+            path: match f.in_home {
+                true => format!("{}/{}", account.home, f.path),
+                false => f.path,
+            },
+            text: f.text,
+            owner: f.in_home.then_some((account.uid, account.gid)),
+            program: false,
+        })
+        .collect()
 }
 
 /// OpenGL vendor file and its package, Vulkan driver name and its package.
@@ -833,7 +887,9 @@ pub fn remove(root: &SystemRoot, state_dir: &Path) -> Result<Removed> {
         return undo(root, state_dir);
     }
     let _lock = StateStore::new(state_dir).lock()?;
-    undo(root, state_dir)
+    let removed = undo(root, state_dir)?;
+    apps::forget(root);
+    Ok(removed)
 }
 
 /// The caller holds the lock.

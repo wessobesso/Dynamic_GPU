@@ -901,3 +901,42 @@ fn an_untied_desktop_gets_the_way_out() {
     sim.put(&format!("/proc/{KWIN}/environ"), environment);
     expect(&sim.check(ToVm), Outcome::Ready);
 }
+
+// ---------------------------------------------------------------- programs
+
+/// Where a program opened at this moment would be sent.
+fn sent_to(sim: &Sim) -> String {
+    let target = fs::read_link(sim.path("/run/dynamicgpu/apps.env")).unwrap();
+    target.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+fn with_programs_on_primary() -> Sim {
+    let sim = reference_sim();
+    let link = sim.path("/run/dynamicgpu/apps.env");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/etc/dynamicgpu/primary.env", link).unwrap();
+    sim
+}
+
+#[test]
+fn programs_leave_before_the_gpu_and_come_back_if_it_stays() {
+    let mut sim = with_programs_on_primary();
+    expect(&sim.check(ToVm), Outcome::Ready);
+    assert_eq!(sent_to(&sim), "primary.env");
+    expect(&sim.run(ToVm), Outcome::Completed);
+    assert_eq!(sent_to(&sim), "host.env");
+    assert_eq!(sim.ops, SCRIPT_TO_VM);
+
+    // Refused: the GPU never left.
+    let mut sim = with_programs_on_primary();
+    sim.start_process(4000, "game", &["195:0"]);
+    expect(&sim.run(ToVm), Outcome::Refused);
+    assert_eq!(sent_to(&sim), "primary.env");
+}
+
+#[test]
+fn without_the_settings_for_programs_nothing_is_created() {
+    let mut sim = reference_sim();
+    expect(&sim.run(ToVm), Outcome::Completed);
+    assert!(!sim.path("/run/dynamicgpu").exists());
+}
