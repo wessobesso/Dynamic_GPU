@@ -2,7 +2,7 @@
 
 **Agreed:** 2026-12-20
 **Updated:** 2026-12-24
-**Status:** steps 1 to 5 of the roadmap are implemented. NVIDIA switching has completed two round trips on real hardware, without a VM; the rest has passed simulated tests only. Each physical test needs separate approval.
+**Status:** steps 1 to 5 of the roadmap are implemented. NVIDIA switching has completed 16 round trips on one laptop, 14 of them for a VM, which ran in 13; the rest has passed simulated tests only. Each physical test needs separate approval.
 
 This is the authoritative architecture and roadmap. Hardware findings and the compatibility matrix are in [COMPATIBILITY.md](COMPATIBILITY.md). What works today is in [VERIFICATION.md](VERIFICATION.md).
 
@@ -22,7 +22,7 @@ DynamicGPU: detect → select → check → run → confirm
 └─ shared/       Operations that are truly identical
 ```
 
-These are Rust modules in `dynamicgpu-core`. There is no plugin system. Intel platform, Intel host and NVIDIA switching have completed two round trips on the reference laptop. Everything else has only run in simulation.
+These are Rust modules in `dynamicgpu-core`. There is no plugin system. Intel platform, Intel host and NVIDIA switching have completed 16 round trips on the reference laptop. Everything else has only run in simulation.
 
 ## Parts
 
@@ -151,7 +151,7 @@ Two GPUs may share one driver. KWin is tied to the host GPU by its PCI address, 
 | Step | Work | Complete when |
 | --- | --- | --- |
 | **1. Discovery and selection** (implemented) | Any-vendor discovery, role confirmation, implementation selection, readable refusals; redacted reference-machine fixture | All matrix rows are identified correctly in simulation, and the reference machine is identified correctly. Read-only. |
-| **2. NVIDIA switching in Rust** (simulated; physical test begun) | Port the verified scripts, with the Intel platform and Intel host modules they depend on; replace the faulty preflight and log fallback; check installer placeholders | The Rust implementation passes the full physical test on the reference machine |
+| **2. NVIDIA switching in Rust** (simulated; physical test partly done) | Port the verified scripts, with the Intel platform and Intel host modules they depend on; replace the faulty preflight and log fallback; check installer placeholders | The Rust implementation passes the full physical test on the reference machine |
 | **3. AMD platform and host GPU** (simulated; physical test pending) | AMD platform and `amdgpu` host modules, reusing NVIDIA switching | AMD CPU + AMD host + NVIDIA passes on real hardware |
 | **4. AMD primary GPU** (simulated; physical test pending) | AMD switching module; per-device isolation for AMD + AMD | Each claimed model and combination passes on real hardware |
 | **5. Intel discrete primary GPU** (simulated; physical test pending) | Intel switching module, including separate audio devices | Each claimed model and combination passes on real hardware |

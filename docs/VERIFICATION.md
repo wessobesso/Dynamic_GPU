@@ -73,7 +73,9 @@ Tried on the reference laptop on 2026-12-27, with the generated files in a tempo
 
 The rules were also tried in a separate virtual machine without a GPU, with systemd 262 and its own user session, by looking at the environment that units receive: with the GPU on either side, Brave kept on the host GPU and the [opt-in for it](OFFLOAD.md#brave-on-the-primary-gpu), an exception of one's own, [switching it off](OFFLOAD.md#switching-it-off), and removed files. Units named `plasma-*` never received anything.
 
-**Not verified on hardware:** the files as installed by `setup install`, a real switch with them, and 32-bit programs and games started by Steam.
+On 2026-12-27 `setup install` of 0.2.0 wrote the files on the reference laptop, over the settings of 0.1.0. Without a logout, the udev rule made the link and the running systemd loaded the new file for program units. No program opened with them has been checked.
+
+**Not verified on hardware:** which GPU programs opened with the installed files use, a real switch with them, and 32-bit programs and games started by Steam.
 
 ## After the change to CachyOS
 
@@ -89,7 +91,7 @@ The desktop files, pausing `nvidia-powerd`, the reservation as root and a real s
 
 ## Switches with this program
 
-On 2026-12-24 DynamicGPU moved the GPU of the reference laptop to VFIO and back twice, both times **without a VM** and within the same boot.
+From 2026-12-24 to 2026-12-26 DynamicGPU moved the GPU of the reference laptop to VFIO and back **16 times**: twice without a VM, then 14 times for a Windows 11 VM, which ran in 13 of them. All 32 switches completed, within one boot and one desktop session.
 
 ### First round trip: hardware test build
 
@@ -126,9 +128,25 @@ The logs of DynamicGPU, the system journal and the state afterwards show the sam
 
 DynamicGPU keeps its own logs in `/var/lib/dynamicgpu/logs`; `dynamicgpu logs --list` shows them.
 
+### Fourteen round trips for a Windows 11 VM
+
+Made in normal use with DynamicGPU 0.1.0 from the package `veyron 0.1.2-1`, not as a planned test. The first pair was started with the commands, 25 of the other 26 switches from Veyron. The table comes from DynamicGPU's logs and the system journal, read on 2026-12-27.
+
+| Checked | Result |
+| --- | --- |
+| Switches | 14 to the VM side, 14 back, each logged as `Completed`, in 4 to 7 seconds by the times in the log |
+| VM | A Windows 11 VM was started after each of the 14 switches. It **ran in 13**, for 1 minute to 15 hours. After the switch on 2026-12-24 at 23:01 it stopped within a second. The kernel log shows its GPU being opened in all 14 |
+| GPU in the VM's definition | Assigned with its audio device, as read on 2026-12-27. Earlier definitions were not kept |
+| Desktop | The same KWin and Plasma processes from before the first switch to after the last |
+| `nvidia-powerd` | Stopped for the first three switches, and started again after two of these returns. After the third, on 2026-12-24 at 22:57, systemd refused because it had been started too often; DynamicGPU said so and named the command. Nobody ran it: the service was still failed on 2026-12-27. In the other 11 round trips it was not running, so there was nothing to stop or start |
+| Kernel log | No Xid, crash or hang. The assertions seen in the first round trip appear at each return |
+| Rendering after the last return | FurMark, started with `dynamicgpu run`, ran on the NVIDIA GPU at 111 FPS |
+
+What the guest did with the GPU was not recorded, only that it ran with it.
+
 ### What this does not cover
 
-A VM, many cycles in a row, a program rendering on the GPU after the return, a failed switch and its rollback, suspend after the return, external screens. By the [definition of a full test](COMPATIBILITY.md#8-testing) this hardware is therefore still "not verified". The first round trip needed a separate hardware test build and `--trial`. Now there is one package, and NVIDIA cards need no trial.
+A switch with version 0.2.0, a failed switch and its rollback, a refusal because a program uses the GPU, suspend while the GPU is away and after its return, external screens. By the [definition of a full test](COMPATIBILITY.md#8-testing) this hardware is therefore still "not verified". The first round trip needed a separate hardware test build and `--trial`. Now there is one package, and NVIDIA cards need no trial.
 
 ## Read-only discovery
 
@@ -158,10 +176,10 @@ One earlier attempt, on 2026-12-18 at 10:38, stopped at its precheck with `EXIT=
 - An external monitor wired to the NVIDIA GPU.
 - Suspend and resume after the GPU has returned.
 - A switch requested while a host application is using the NVIDIA GPU, either one started with `dynamicgpu run` or one that only opened the GPU's device files.
-- The Rust switching code beyond the [two round trips](#switches-with-this-program). The path verified with a VM is still the scripts in `reports/r0/`.
-- `setup remove`, updating the settings, and the offered libvirt restart on a real desktop. They have run in simulation; adding, upgrading and removing files also ran in a clean Arch container, without KDE or a GPU.
+- Recovery from a failed switch, and what else the [round trips](#what-this-does-not-cover) do not cover.
+- `setup remove` with the settings for programs of 0.2.0, on a real desktop. With 0.1.0 it ran on the reference laptop on 2026-12-24, when the package was replaced by Veyron's: it deleted all three files and kept the GPU roles. The settings were written again a minute later, so a login without them was not tried.
 - Sleep protection under a real request. systemd-logind answered that sleep was not possible, but nobody asked it to sleep.
-- The check that libvirt runs before starting a VM. It gave the right answer for both VM definitions on this laptop, but libvirt has never called it.
+- The check that libvirt runs before starting a VM. It gave the right answer for both VM definitions on this laptop, but whether libvirt called it, and a real refusal, have not been checked.
 - The manual FLR command. The package cannot run it, and its preflight cannot pass while `nvidia_drm` is loaded.
 
 **On other hardware**

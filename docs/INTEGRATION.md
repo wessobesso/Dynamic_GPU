@@ -2,7 +2,7 @@
 
 This page is for programs, such as a virtual machine manager, that switch the GPU through DynamicGPU. People use the terminal commands in [USAGE.md](USAGE.md).
 
-**Status.** This interface has been tested on simulated computers only. The switch behind it has completed two round trips on real hardware, both started by a person: one with the commands, one from the menu. See [VERIFICATION.md](VERIFICATION.md).
+**Status.** Veyron has used this interface on the reference laptop for 13 switches to the VM side and 12 back; all completed. Refusals and failed switches have been tested on simulated computers only. See [VERIFICATION.md](VERIFICATION.md).
 
 ## Terminal and application use
 

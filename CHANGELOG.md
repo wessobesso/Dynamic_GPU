@@ -16,7 +16,9 @@ What has been proven on real hardware is in the [verification record](docs/VERIF
 - From the start of a switch to the VM, newly opened programs use the host GPU. Apart from that, switching is the same as in 0.1.0.
 - `packaging/source-tarball.sh` packs the source release, always with the same checksum for the same files.
 
-Not tested on real hardware yet: a switch with this version, and the installed settings for programs. See the [verification record](docs/VERIFICATION.md#automatically).
+Since the release of 0.1.0, that version has moved the GPU of the tested laptop to the VM side and back 14 times for a Windows 11 virtual machine, which ran in 13 of them. See the [verification record](docs/VERIFICATION.md#switches-with-this-program).
+
+**Not verified on real hardware yet:** a switch with 0.2.0, and the installed settings for programs. Only temporary copies of these settings have been [tried](docs/VERIFICATION.md#automatically).
 
 ## 0.1.0 (2026-12-24)
 

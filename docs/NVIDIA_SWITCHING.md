@@ -1,9 +1,9 @@
 # NVIDIA switching in Rust
 
-**Updated:** 2026-12-24
-**Status:** implemented and simulated. On 2026-12-24 it completed two round trips without a VM on the reference laptop, the second with the normal package; see [VERIFICATION.md](VERIFICATION.md#switches-with-this-program). **Not verified yet:** that needs the [full test](COMPATIBILITY.md#8-testing).
+**Updated:** 2026-12-27
+**Status:** implemented and simulated. By 2026-12-26 it completed 16 round trips on the reference laptop, 14 of them for a Windows 11 VM, which ran in 13; see [VERIFICATION.md](VERIFICATION.md#switches-with-this-program). **Not verified yet:** that needs the rest of the [full test](COMPATIBILITY.md#8-testing).
 
-This is roadmap step 2. The verified way to switch is still the scripts in `reports/r0/`, which are unchanged.
+This is roadmap step 2. The scripts in `reports/r0/`, which it is based on, are unchanged.
 
 ## Parts
 
@@ -98,7 +98,7 @@ The simulated kernel behaves as the scripts' logs say it should. Only real hardw
 - that commands run as the desktop user work when DynamicGPU runs as root
 - that Ctrl+C or a closed terminal does not interrupt a switch
 
-The two round trips on the reference laptop have shown that the driver lets go and starts again, and that the commands run as the desktop user work. The other points are still open.
+The 16 round trips on the reference laptop have shown that the driver lets go and starts again, that a VM runs with the GPU after a switch, and that the commands run as the desktop user work. The other points are still open.
 
 ## Before and during a physical test
 

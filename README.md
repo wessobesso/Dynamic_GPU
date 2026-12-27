@@ -51,26 +51,37 @@ The computer does not sleep while the GPU is away. If a check fails, nothing is 
 
 ## Programs on the primary GPU
 
-While Linux has an NVIDIA card, the programs you open can use it by themselves, with the desktop still on the other GPU. The settings for this are part of step 4. See [programs on the primary GPU](docs/OFFLOAD.md) for how it works, what is left out, and how to switch it off.
+While Linux has an NVIDIA card, the programs you open can use it by themselves, with the desktop still on the other GPU. The settings for this are part of step 4. After an upgrade from 0.1.0, switch them on once:
+
+```bash
+sudo dynamicgpu setup install
+```
+
+- **A program that is already open keeps its GPU until you close it.** This also applies after `setup install` and after the GPU has moved: close the program and open it again.
+- **Close programs that use the card before a switch.** Linux cannot release it while they have it open.
+- **Browsers and apps built on Chromium**, in their Wayland mode, draw on the desktop's GPU (Intel on the tested laptop) but still keep the NVIDIA card open. Started with `--ozone-platform=x11` they use the NVIDIA card.
+- **Programs started at login, DynamicGPU, Veyron and Brave** stay on the desktop's GPU.
+
+See [programs on the primary GPU](docs/OFFLOAD.md) for how it works, how to add exceptions, and how to switch it off. One program can also be started on the card by hand, with `dynamicgpu run -- program`.
 
 ## What works
 
 | GPU to move | Status |
 | --- | --- |
-| **NVIDIA** | **Works, on one tested laptop** (Intel graphics + RTX 5060): moved to VFIO and back twice, with the desktop running |
+| **NVIDIA** | **Works, on one tested laptop** (Intel graphics + RTX 5060): moved to VFIO and back 16 times with the desktop running. 14 of these were for a Windows 11 virtual machine, which ran in 13 |
 | AMD | **Not supported yet.** The code is unfinished work: it has only run in simulation |
 | Intel Arc | **Not supported yet.** The same as AMD |
 
 | NVIDIA function | Tested on real hardware |
 | --- | --- |
-| Moving the GPU to VFIO and back while the desktop runs | Yes, two round trips, the second with the normal package |
+| Moving the GPU to VFIO and back while the desktop runs | Yes, 16 round trips in a row without a restart |
 | Desktop settings and sleep protection | Yes, on that laptop |
-| A virtual machine using the GPU after a switch by this program | **Not yet.** It worked with the older scripts this program is based on |
-| Many switches in a row, and recovery from a failed switch | Not yet, only in simulation |
-| Programs using the GPU by themselves | The settings, yes, but not yet together with a switch |
+| A virtual machine running with the GPU after a switch | Yes, Windows 11, in 13 sessions of up to 15 hours. What Windows did with the GPU was not recorded |
+| Recovery from a failed switch | Not yet, only in simulation: no switch has failed |
+| Programs using the GPU by themselves | Only with temporary copies of the settings. Not yet with the files that `setup install` writes, nor together with a switch |
 | Other NVIDIA cards, desktop computers, AMD processors or AMD graphics for the desktop | Not yet, only in simulation |
 
-DynamicGPU says so when your computer differs from the tested one. The details are in the [verification record](docs/VERIFICATION.md). Planned next: a complete test with a virtual machine, then AMD and Intel cards.
+DynamicGPU says so when your computer differs from the tested one. The details are in the [verification record](docs/VERIFICATION.md). Planned next: the rest of the [full test](docs/COMPATIBILITY.md#8-testing), then AMD and Intel cards.
 
 ## Requirements
 

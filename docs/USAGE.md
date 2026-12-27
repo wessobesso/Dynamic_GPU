@@ -13,7 +13,7 @@
 | `check` | Matching implementations and everything that blocks switching | No |
 | `setup` | Check packages, boot options, settings and whether they are active | No |
 | `setup show` | Print the files an installation would write | No |
-| `setup install`, `setup remove` | Add or update, or delete, those files | Up to three files, and libvirt is restarted if it has to notice its check. Asks first; see [INSTALL.md](INSTALL.md) |
+| `setup install`, `setup remove` | Add or update, or delete, those files | Up to 11 files, 8 of them for [programs on an NVIDIA GPU](OFFLOAD.md#automatically), and libvirt is restarted if it has to notice its check. Asks first; see [INSTALL.md](INSTALL.md) |
 | `switch-to-vm --check`, `switch-to-host --check` | Run every check for a real switch | No |
 | `switch-to-vm`, `switch-to-host` | Switch. Asks for `yes` | The primary GPU's driver |
 | `switch-to-vm --json --authorize …`, `switch-to-host --json --authorize …` | Switch without questions, for programs; see [INTEGRATION.md](INTEGRATION.md) | The primary GPU's driver |
@@ -132,6 +132,8 @@ KWin opens every GPU when the session starts, also one without a screen. That is
 | a VM, through VFIO | A VM is using it. Shut the VM down before switching back |
 | split between Linux and VFIO | Something went wrong. Restart the computer |
 | nobody | No usable driver. Restart the computer |
+
+**A driver service did not start again.** The GPU is back with Linux all the same. systemd refuses to start a service that was started too often, which has happened once with `nvidia-powerd`. DynamicGPU then says so, and does not try again at later switches. Start it yourself: `sudo systemctl reset-failed nvidia-powerd`, then `sudo systemctl start nvidia-powerd`.
 
 ## Why a switch was refused
 
